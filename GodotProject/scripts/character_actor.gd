@@ -86,6 +86,16 @@ static func _pick(names: PackedStringArray, wanted: Array) -> String:
 			return w
 	return ""
 
+var in_air := false
+var impact := 0.0
+
+func set_flight(airborne: bool, delta: float) -> void:
+	if in_air and not airborne: impact = 1.0
+	in_air = airborne
+	impact = move_toward(impact, 0.0, delta * 4.0)
+	if look != null and not _floating:
+		look.tuck = move_toward(look.tuck, 1.0 if airborne else 0.0, delta * 8.0)
+
 func set_pose(pitch: float, crouch: bool, direction: Vector2, delta: float) -> void:
 	_crouch = move_toward(_crouch, float(crouch), delta * 5.0)
 	if direction.length_squared() > 0.01:
@@ -93,7 +103,7 @@ func set_pose(pitch: float, crouch: bool, direction: Vector2, delta: float) -> v
 	if look != null: look.pitch = clampf(pitch, -0.82, 0.82)
 	var tilt := clampf(pitch, -1.2, 1.2) * 0.20 if not fp_mode else 0.0
 	rotation.x = tilt - _crouch * 0.13
-	scale.y = 1.0 - _crouch * 0.29
+	scale.y = 1.0 - _crouch * 0.29 - impact * 0.105
 
 func _scan_bones() -> void:
 	var n := skeleton.get_bone_count()

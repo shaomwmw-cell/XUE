@@ -111,7 +111,7 @@ static func current() -> Dictionary:
 
 # ---------------- helpers ----------------
 
-# 默认医生沿用原生第一人称，预览和队友视角共用带骨骼的男医生模型。
+# 默认医生的第一人称、预览和队友视角共用同一模型。
 static func model_id(id: String) -> String:
 	return "rb_med_m" if id == DEFAULT_ID else id
 

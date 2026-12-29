@@ -40,6 +40,7 @@ class AccessStub:
 
 var building_name := "住院楼"
 var access := AccessStub.new()
+var equipment := preload("res://scripts/ward_equipment.gd").new()
 var calls := preload("res://scripts/night_calls.gd").new()
 var horror = preload("res://scripts/horror_fx.gd").new()
 var anomalies = preload("res://scripts/anomaly_fx.gd").new()
@@ -124,6 +125,7 @@ func step_height(_x: float, _z: float) -> float:
 	return 0.0
 
 func is_blocked(x: float, z: float, _feet_y := 0.0) -> bool:
+	if x > 39.0: return equipment.vault_blocked(x,z)
 	var c := cell_of(x, z)
 	if c.y < 0 or c.y >= ROWS or c.x < 0 or c.x >= COLS:
 		return true
@@ -139,6 +141,7 @@ func is_blocked(x: float, z: float, _feet_y := 0.0) -> bool:
 	return false
 
 func region_of(c: Vector2i) -> String:
+	if c.x >= COLS: return "密档室"
 	# 走廊为第 5 行；第 4/6 行是带门洞的隔墙行，站在门洞里也显示为走廊。
 	var cx: int = clampi(c.x, 0, COLS - 1)
 	if c.y == 5 or ((c.y == 4 or c.y == 6) and GRID[c.y][cx] == "."):
@@ -515,6 +518,7 @@ func _unlocked(ref: Dictionary) -> bool:
 
 func _refresh_gates() -> void:
 	calls.refresh(flags)
+	equipment.refresh(flags)
 	for it in interactables:
 		var node = it.get("node", null)
 		if node != null and is_instance_valid(node):
@@ -586,6 +590,7 @@ func _fx_nurse_hum() -> void:
 		signal_observe.call("走廊尽头，有人轻轻哼着儿歌。")
 
 func _fx_wheel_roll() -> void:
+	horror.roll_wheelchair(Vector3(-8,0,0.9), -PI/2, 1.5)
 	audio.at("sc_scrape", Vector3(-8.0, 0.6, 0.9), 0.58, 120)
 	audio.at("sc_impact", Vector3(12.6, 0.8, 1.1), 0.42, 120)
 	horror_flicker(Vector3(4.0, 3.2, 0.0), 2.2, true)
@@ -709,7 +714,7 @@ func _tick_12(delta: float, camera: Camera3D) -> void:
 			_event_timers.remove_at(i)
 			var fn: Callable = ev.fn
 			if fn.is_valid():
-				fn.call()
+				horror.run_cue(fn)
 	for l in _lamp_fx.keys():
 		var st: Dictionary = _lamp_fx[l]
 		st.t -= delta
@@ -732,7 +737,8 @@ func _tick_12(delta: float, camera: Camera3D) -> void:
 		return
 	var ppos := camera.global_position
 	ppos.y = 0.0
-	horror.tick(delta, ppos, camera)
+	horror.tick(delta, ppos, camera, self)
+	if equipment.inside(ppos): return
 	if _intro_pending:
 		_intro_timer += delta
 		if _intro_timer >= 1.8:
@@ -753,8 +759,7 @@ func _tick_12(delta: float, camera: Camera3D) -> void:
 	if flags.has("nurse_log") and not _fx_done.has("c1_behind1"):
 		if ppos.x > -13.0 and ppos.x < -3.0 and absf(ppos.z) < 1.9:
 			_fx_done["c1_behind1"] = true
-			horror.whisper_behind(camera, 0.68)
-			horror.steps_behind(camera, 0.42)
+			horror.behind(camera)
 			horror_flicker(Vector3(-8.0, 3.2, 0.0), 1.8, false)
 			if signal_observe != null:
 				signal_observe.call("身后有脚步声。可回头，走廊是空的。")
@@ -979,6 +984,7 @@ func _collect_solid_furniture() -> void:
 				cell_solids[cell].append(b)
 
 func _clear_path(eye: Vector3, target: Vector3, kind: String) -> bool:
+	if equipment.inside(eye) or equipment.inside(target): return equipment.inside(eye) and equipment.inside(target)
 	var distance := eye.distance_to(target)
 	var count := ceili(distance / 0.075)
 	for i in range(1, count):
@@ -1064,6 +1070,7 @@ func interact(player_pos: Vector3, look_dir: Vector3, eye_height := 1.66) -> voi
 	var fd := Vector3(look_dir.x, 0, look_dir.z).normalized()
 	if best["type"] == "item":
 		var it = best["ref"]
+		if it.kind == "unit": return
 		if it.kind == "call":
 			calls.press(it.call_index, flags)
 			return
@@ -1127,6 +1134,7 @@ func show_scare(pos: Vector3, yaw: float) -> void:
 	scare_entity.rotation.y = yaw
 	scare_entity.visible = true
 	scare_timer = 5.0
+	horror.shock_seen = 0.0
 	audio.at("impact", pos + Vector3.UP * 1.33, 0.83, 1400)
 
 func export_state()->Dictionary:
@@ -1255,7 +1263,7 @@ func _process(delta: float) -> void:
 			var phase := fposmod(t + l.position.x * 0.53, 17.0)
 			_power(l, 0.13 if phase < 0.23 else 0.98 + 0.02 * sin(t * 1.3))
 	if scare_timer > 0.0:
-		scare_timer -= delta
+		scare_timer -= horror.shock_step(delta, camera, self, scare_entity)
 		if scare_timer <= 0.0 and scare_entity != null:
 			scare_entity.visible = false
 

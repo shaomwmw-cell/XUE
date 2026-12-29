@@ -61,6 +61,11 @@ var use_elapsed:=1.0
 var arm_lag:=Vector2.ZERO
 var kick:=0.0
 var arm_r: Node3D
+var reach_hand: Node3D
+var fingers: Array[Node3D] = []
+var action_kind := ""
+var special_use: Callable
+var assist_prompt: Callable
 var legs: Node3D
 var spill: OmniLight3D
 var leg_l: Node3D
@@ -273,8 +278,55 @@ const OUTFITS := {
 	"kka_knight":["7b8a9a","4a515b"], "kka_rogue":["126654","6b452d"]
 }
 
+func _build_reach_hand(id: String, style: String, skin: Material) -> void:
+	if reach_hand != null: reach_hand.queue_free()
+	fingers.clear()
+	reach_hand = Node3D.new()
+	arm_r.get_parent().add_child(reach_hand)
+	reach_hand.hide()
+	var block := style == "blocky"
+	var bone := id == "m_skeleton" or id.begins_with("kk_") or id == "m_reaper"
+	var width := 0.051 if style == "real" else 0.046
+	var sleeve := MeshInstance3D.new()
+	sleeve.mesh = cuff_mesh.mesh
+	sleeve.material_override = twill
+	reach_hand.add_child(sleeve)
+	sleeve.position.z = 0.048
+	B.cyl(reach_hand, width * 0.83, 0.098, Vector3.ZERO, skin, 12, Vector3(PI/2,0,0))
+	if block:
+		B.box(reach_hand,Vector3(0.106,0.068,0.127),Vector3(0,0,-0.077),skin)
+	else:
+		B.sph(reach_hand,1,Vector3(0,0,-0.068),skin,Vector3(width,0.024,0.066))
+	for i in 5:
+		var finger := Node3D.new()
+		reach_hand.add_child(finger)
+		fingers.append(finger)
+		finger.position = Vector3((i - 1.5) * 0.022,0,-0.111) if i < 4 else Vector3(0.036,-0.009,-0.055)
+		finger.rotation.y = (1.5 - i) * 0.065 if i < 4 else -0.68
+		var length: float = [0.061,0.076,0.085,0.078,0.058][i]
+		if block:
+			B.box(finger,Vector3(0.021,0.029,length),Vector3(0,0,-length/2),skin)
+		else:
+			B.tube(finger,0.006 if bone else 0.011,Vector3.ZERO,Vector3(0,0,-length*0.62),skin,8)
+			B.sph(finger,0.010,Vector3(0,0,-length*0.62),skin)
+			B.tube(finger,0.006 if bone else 0.009,Vector3(0,0,-length*0.62),Vector3(0,-0.012,-length),skin,8)
+
+func _process(delta: float) -> void:
+	if reach_hand == null: return
+	# 阅读界面会锁住移动，伸手动画仍需自然收回。
+	use_elapsed = minf(1.0, use_elapsed + delta / 0.56)
+	reach_hand.visible = use_elapsed < 1.0 and action_kind != ""
+	if not reach_hand.visible: return
+	var t := sin(use_elapsed * PI)
+	var grab := action_kind in ["key","door","doc"]
+	reach_hand.position = Vector3(-0.31 + t * 0.19, -0.44 + t * 0.335, -0.24 - t * 0.27)
+	reach_hand.rotation = Vector3(0.67 - t * 0.34,-0.42,t * (-0.92 if action_kind == "door" else -0.25))
+	for i in fingers.size():
+		var bend := 1.22 if grab else (0.0 if i == 3 else 0.86)
+		fingers[i].rotation.x = -bend * smoothstep(0.26,0.56,use_elapsed)
+
 func _dress_hands(id: String) -> void:
-	var colors: Array = OUTFITS.get(id, ["637c78","584637"])
+	var colors: Array = OUTFITS.get(CharacterRoster.model_id(id), ["637c78","584637"])
 	twill.set_shader_parameter("fabric", Color(colors[0]))
 	suede.set_shader_parameter("leather", Color(colors[1]))
 	if wrist_detail != null: wrist_detail.queue_free()
@@ -284,6 +336,7 @@ func _dress_hands(id: String) -> void:
 	var trim := B.m("trim", Color(colors[1]), 0.65)
 	var axis := Vector3(PI/2, 0, 0)
 	_fit_grip(id, style, trim)
+	_build_reach_hand(id, style, trim)
 	if style == "blocky":
 		B.box(wrist_detail, Vector3(0.121,0.121,0.110), Vector3(0,0,0.058), B.m("block", Color(colors[0])))
 	elif style == "lowpoly" or id == "rb_security":
@@ -339,7 +392,7 @@ func set_character(id: String) -> void:
 		self_actor.queue_free()
 	self_actor = null
 	var e := CharacterRoster.find(id)
-	if not e.is_empty() and str(e.get("file", "")) != "":
+	if not e.is_empty():
 		var a := CharacterActor.new()
 		a.name = "SelfBody"
 		# 与相机共用脚底中心，上身稍后移，避免从领口向下看到模型内壁。
@@ -486,6 +539,10 @@ func try_use()->void:
 		var p:=global_position
 		var d:=-camera.global_transform.basis.z
 		var e:=camera.position.y
+		var target: Dictionary = world._focus(p, d, e)
+		action_kind = target.get("type", "")
+		if action_kind == "item": action_kind = target.ref.kind
+		if special_use.is_valid() and special_use.call(target): return
 		var net:=get_node_or_null("/root/NetSession")
 		if net!=null and bool(net.get("active")):
 			net.call("send_interact",p,d,e)
@@ -633,8 +690,6 @@ func _physics_process(delta: float) -> void:
 	arm_lag=arm_lag.lerp(Vector2.ZERO,1.0-exp(-delta*9.4))
 	kick=move_toward(kick,0,delta*5.7)
 	var dip:=sin(kick*PI)
-	if use_elapsed<1.0:
-		use_elapsed=minf(1.0,use_elapsed+delta/0.32)
 	var reach:=sin(clampf(use_elapsed,0.0,1.0)*PI)
 	if press_elapsed<1.0:
 		press_elapsed=minf(1.0,press_elapsed+delta/0.34)
@@ -654,6 +709,7 @@ func _physics_process(delta: float) -> void:
 	# 身体：自定义人物模型跟着步频摆腿（CharacterActor），默认外观仍用程序化裤腿。
 	legs.rotation.y = yaw
 	if self_actor != null and is_instance_valid(self_actor):
+		self_actor.set_flight(airborne, delta)
 		self_actor.set_motion(moving and not airborne, move01)
 		self_actor.set_pose(0.0, crouching, vel_smooth, delta)
 	if proc_body != null and proc_body.visible:
@@ -687,6 +743,9 @@ func _physics_process(delta: float) -> void:
 			spill.light_energy = 0.36
 		torch.light_energy = energy
 	var hint: String = "" if airborne else world.get_prompt(global_position, look,camera.position.y)
+	if not airborne and assist_prompt.is_valid():
+		var help: String = assist_prompt.call()
+		if help != "": hint = help
 	if world.signal_prompt != null:
 		world.signal_prompt.call(hint)
 

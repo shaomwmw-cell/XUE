@@ -50,7 +50,6 @@ func run() -> void:
 			check(doubles == 1, "替身外观与去重")
 	game.back_to_menu(false)
 	game.queue_free()
-	await process_frame
-	await process_frame
+	await create_timer(0.25).timeout
 	print("NIGHT_CALLS_DONE ", failures)
 	quit(1 if failures > 0 else 0)

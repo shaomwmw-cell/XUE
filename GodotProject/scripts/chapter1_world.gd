@@ -33,6 +33,7 @@ const GRID := [
 var access:=preload("res://scripts/night_access.gd").new()
 var phone:=preload("res://scripts/touch_deck.gd").wanted()
 var shift:=preload("res://scripts/after_hours.gd").new()
+var equipment := preload("res://scripts/ward_equipment.gd").new()
 var calls := preload("res://scripts/night_calls.gd").new()
 var horror=preload("res://scripts/horror_fx.gd").new()
 var anomalies=preload("res://scripts/anomaly_fx.gd").new()
@@ -132,6 +133,7 @@ func step_height(x:float,z:float)->float:
 	return 0.0
 
 func is_blocked(x:float,z:float,feet_y:=0.0)->bool:
+	if x > 39.0: return equipment.vault_blocked(x,z)
 	if feet_y+0.0005<step_height(x,z):return true
 	if stretcher_node != null and absf(x-stretcher_node.position.x)<1.025 and absf(z-stretcher_node.position.z)<0.42:
 		return true
@@ -1324,6 +1326,7 @@ func _unlocked(ref: Dictionary) -> bool:
 
 func _refresh_gates() -> void:
 	calls.refresh(flags)
+	equipment.refresh(flags)
 	for it in interactables:
 		var ok := _unlocked(it)
 		var vis := ok and not bool(it.get("taken", false))
@@ -1537,7 +1540,7 @@ func _tick_12(delta: float, camera: Camera3D) -> void:
 			_event_timers.remove_at(i)
 			var fn: Callable = ev.fn
 			if fn.is_valid():
-				fn.call()
+				horror.run_cue(fn)
 	for l in _lamp_fx.keys():
 		var st: Dictionary = _lamp_fx[l]
 		st.t -= delta
@@ -1560,7 +1563,8 @@ func _tick_12(delta: float, camera: Camera3D) -> void:
 		return
 	var ppos := camera.global_position
 	ppos.y = 0.0
-	horror.tick(delta, ppos, camera)
+	horror.tick(delta, ppos, camera, self)
+	if equipment.inside(ppos): return
 	if _intro_pending:
 		_intro_timer += delta
 		if _intro_timer >= 1.8:
@@ -1583,8 +1587,7 @@ func _tick_12(delta: float, camera: Camera3D) -> void:
 	if _fx_done.has("c0_watch1") and not _fx_done.has("c0_behind1"):
 		if ppos.x > -27.0 and ppos.x < -14.0 and ppos.z > -7.0 and ppos.z < 3.0:
 			_fx_done["c0_behind1"] = true
-			horror.whisper_behind(camera, 0.68)
-			horror.steps_behind(camera, 0.42)
+			horror.behind(camera)
 			horror_flicker(Vector3(-24.0, 3.2, -2.0), 1.8, false)
 			if signal_observe != null:
 				signal_observe.call("身后……有脚步跟了两步。")
@@ -1758,10 +1761,12 @@ func show_scare(pos: Vector3, yaw: float) -> void:
 	scare_entity.rotation.y = yaw
 	scare_entity.visible = true
 	scare_timer = 5.0
+	horror.shock_seen = 0.0
 	audio.at("impact", pos + Vector3.UP * 1.33, 0.83, 1400)
 
 # 取景和执行只走同一个准星解析器；距离相近时优先靠近视线的物品。
 func _clear_path(eye:Vector3,target:Vector3,kind:String)->bool:
+	if equipment.inside(eye) or equipment.inside(target): return equipment.inside(eye) and equipment.inside(target)
 	var distance:=eye.distance_to(target)
 	var count:=ceili(distance/0.075)
 	for i in range(1,count):
@@ -1817,6 +1822,7 @@ func _focus(pos:Vector3,look:Vector3,eye_height:float)->Dictionary:
 
 # 分区名称：与主界面左上角区域标签对应，HUD 通过 region_of 取中文名。
 func region_of(c:Vector2i)->String:
+	if c.x >= COLS: return "密档室"
 	var room:="门诊大厅"
 	if c.y<=3:
 		if c.x<=7:room="挂号处"
@@ -1860,6 +1866,7 @@ func interact(player_pos:Vector3,look_dir:Vector3,eye_height:=1.66)->void:
 	var fd:=Vector3(look_dir.x,0,look_dir.z).normalized()
 	if best["type"] == "item":
 		var it = best["ref"]
+		if it.kind == "unit": return
 		if it.kind == "call":
 			calls.press(it.call_index, flags)
 			return
@@ -2180,6 +2187,6 @@ func _process(delta: float) -> void:
 				it["node"].position.x=stretcher_node.position.x
 				it["pos"]=it["node"].position
 	if scare_timer > 0.0:
-		scare_timer -= delta
+		scare_timer -= horror.shock_step(delta, camera, self, scare_entity)
 		if scare_timer <= 0.0 and scare_entity != null:
 			scare_entity.visible = false

@@ -13,6 +13,47 @@ var root: Node3D
 var watchers: Array = []
 var share: Callable
 var request_double: Callable
+var request_cue: Callable
+var shock_seen := 0.0
+var replaying := false
+
+func run_cue(fn: Callable) -> void:
+	var cue := str(fn.get_method())
+	if request_cue.is_valid() and cue.begins_with("_fx_"):
+		request_cue.call(cue)
+	else:
+		fn.call()
+
+func behind(camera: Camera3D) -> void:
+	if request_cue.is_valid() and not replaying:
+		request_cue.call("behind")
+		return
+	behind_local(camera)
+
+func behind_local(camera: Camera3D) -> void:
+	whisper_behind(camera)
+	steps_behind(camera)
+
+func play_cue(cue: String, world: Node3D, camera: Camera3D) -> void:
+	replaying = true
+	if cue == "behind":
+		behind(camera)
+	elif cue.begins_with("_fx_") and world.has_method(cue):
+		world.call(cue)
+	replaying = false
+
+func visible_at(camera: Camera3D, world: Node3D, point: Vector3) -> bool:
+	return camera != null and camera.is_position_in_frustum(point) and world._clear_path(camera.global_position, point, "item")
+
+func shock_step(delta: float, camera: Camera3D, world: Node3D, entity: Node3D) -> float:
+	if entity == null: return delta
+	if visible_at(camera, world, entity.global_position + Vector3.UP * 1.45):
+		shock_seen += delta
+	elif camera != null and world.scare_timer <= delta * 0.55 and shock_seen < 0.4:
+		whisper_behind(camera)
+		world.horror_flicker(camera.global_position, 1.3, false)
+	return delta * (0.55 if shock_seen < 0.4 else 1.0)
+
 var props: Array = []
 var clock := 0.0
 
@@ -47,7 +88,7 @@ func open_spot(world: Node3D, camera: Camera3D) -> Vector3:
 	return Vector3(start.x, 0, start.z)
 
 func apparition(pos: Vector3, yaw: float, ttl: float) -> void:
-	if share.is_valid(): share.call(pos, yaw, ttl)
+	if share.is_valid() and not replaying: share.call(pos, yaw, ttl)
 	else: watcher(pos, yaw, ttl)
 
 # 远处人影需要被看见后才会因靠近而消失，最长停留时间仍有上限。
@@ -208,7 +249,7 @@ func _prop(kind: String) -> Node3D:
 	return g
 
 # 每帧驱动：人影朝向玩家、缓慢摇晃、被靠近或超时后消失。
-func tick(delta: float, player_pos: Vector3, camera: Camera3D) -> void:
+func tick(delta: float, player_pos: Vector3, camera: Camera3D, world: Node3D) -> void:
 	clock += delta
 	for i in range(watchers.size() - 1, -1, -1):
 		var w: Dictionary = watchers[i]
@@ -219,8 +260,16 @@ func tick(delta: float, player_pos: Vector3, camera: Camera3D) -> void:
 		w.ttl -= delta
 		var d: Vector3 = n.global_position - player_pos
 		d.y = 0.0
-		if camera.is_position_in_frustum(n.global_position + Vector3.UP * 1.4):
+		if visible_at(camera, world, n.global_position + Vector3.UP * 1.4):
 			w.seen += delta
+		if w.ttl <= 0.0 and w.seen < 0.5 and not w.has("echo"):
+			w.echo = true
+			w.ttl = 4.5
+			whisper_behind(camera)
+			var spot := open_spot(world, camera)
+			if spot.distance_to(player_pos) > 0.9:
+				n.global_position = spot
+			continue
 		if w.ttl <= 0.0 or (w.seen >= 2.5 and d.length() < 2.5):
 			if audio != null and d.length() < 4.4:
 				audio.at("extra_whisper", n.global_position + Vector3.UP * 1.4, 0.5, 300)

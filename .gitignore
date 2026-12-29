@@ -23,6 +23,9 @@
 !/Android/待上传/1.21/
 /Android/待上传/1.21/*
 !/Android/待上传/1.21/NightWard-1.21.apk
+!/Android/待上传/1.28/
+/Android/待上传/1.28/*
+!/Android/待上传/1.28/NightWard-1.28.apk
 !/tools/
 /tools/*
 !/tools/droid/
@@ -37,6 +40,9 @@
 !/tools/net/relay/selftest.js
 !/tools/env_pass/clear_test.gd
 !/tools/env_pass/coop_test.gd
+!/tools/env_pass/roster_test.gd
+!/tools/env_pass/shift_test.gd
+!/tools/env_pass/squad_test.gd
 !/tools/env_pass/night_calls_test.gd
 /tools/droid/*
 !/tools/droid/stage.py

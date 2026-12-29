@@ -44,6 +44,7 @@ var net: Node
 var remote_players: Dictionary = {}
 var net_remote_event: bool = false
 var played_scares := {}
+var shift := preload("res://scripts/night_shift.gd").new()
 var pending_stations: Array[int] = []
 var pending_scares: Array[Dictionary] = []
 var deferred_face := ""
@@ -53,6 +54,8 @@ var room_label: Label
 var room_input: LineEdit
 var room_status: Label
 var room_start: Button
+var previous_room := ""
+var previous_mode := ""
 var direct_input: LineEdit
 var direct_hint: Label
 var lobby_panel: Control
@@ -166,6 +169,7 @@ func _ready() -> void:
 	_build_menu()
 	_build_lobby()
 	_build_hud()
+	shift.setup(self)
 	# 分享版以菜单为首场景，_ready 期间根节点仍在添加子节点。
 	# 等根节点完成入树再创建 /root/NetSession，避免未挂载的孤立会话。
 	_init_net.call_deferred()
@@ -199,6 +203,7 @@ func _notification(what:int)->void:
 			if chapter_panel.visible:chapter_panel.hide()
 			elif character_panel.visible:character_page._close()
 			elif settings_panel.visible:settings_panel.hide()
+			elif lobby_panel.visible:_leave_room()
 			elif multiplayer_panel.visible:multiplayer_panel.hide()
 			else:get_tree().quit()
 		elif doc_panel.visible:_close_doc()
@@ -321,6 +326,14 @@ func _build_menu() -> void:
 	multiplayer_panel.visibility_changed.connect(_menu_focus)
 	_multiplayer_ui()
 	# 1.18 值班人员选择页（主菜单右侧入口）
+	var intensity_button := U.button(mf,"异象频率 · 标准",539,548,230,64,false,19)
+	intensity_button.name = "Intensity"
+	intensity_button.pressed.connect(func():
+		shift.intensity = (shift.intensity + 1) % 3
+		intensity_button.text = "异象频率 · " + ["仅剧情","标准","密集"][shift.intensity]
+	)
+	U.put(mf,solo_stage,840,41,394,466)
+	solo_stage.setup(1)
 	char_button = U.button(mf, "", 878, 514, 318, 98)
 	character_thumb = TextureRect.new()
 	character_thumb.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
@@ -546,9 +559,12 @@ func _multiplayer_ui() -> void:
 	direct_input.placeholder_text="房主 IP 或 IP:端口"
 	U.put(mb,direct_input,40,500,330,44)
 	U.button(mb,"直连加入",380,500,140,44).pressed.connect(func():net.call("join_direct",direct_input.text))
-	room_start=U.button(mb,"开始夜班",40,552,230,44,false,19 if phone else 16)
+	room_start=U.button(mb,"重新加入上局",40,552,230,44,false,19 if phone else 16)
 	room_start.disabled=true
-	room_start.pressed.connect(func():net.call("start_game"))
+	room_start.pressed.connect(func():
+		if previous_mode == "relay": net.join_relay(previous_room)
+		elif previous_mode == "direct": net.join_direct(previous_room)
+	)
 	U.button(mb,"返回主菜单",290,552,230,44).pressed.connect(func():
 		net.call("close")
 		_net_members("",[],false)
@@ -572,31 +588,120 @@ func _net_scan(rooms: Array) -> void:
 			sb.visible=false
 	room_status.text=("找到 %d 个附近房间，点下面的按钮直接加入" % rooms.size()) if rooms.size()>0 else "没搜到附近房间：同一 WiFi 请房主点「创建直连房间」；异地请用上面的 6 位房间号"
 
+const DutyStage = preload("res://scripts/duty_stage.gd")
+var solo_stage := DutyStage.new()
+var team_stage := DutyStage.new()
+var member_ids := []
+var profiles := {}
+var ready_for_shift := false
+var nickname := LineEdit.new()
+var kick_buttons: Array[Button] = []
+var ping_delay := 0.0
+var ping_stamp := 0
+var ping_ms := -1
+var changing_in_room := false
+
 func _build_lobby() -> void:
-	# 建房/加入后的「夜班值班室」等候页：成员槽位 + 房主选章节 + 房主统一开始。
-	lobby_panel=_overlay(menu,"Lobby")
+	lobby_panel = _overlay(menu, "Lobby")
 	lobby_panel.visibility_changed.connect(_menu_focus)
-	var b:=_dialog(lobby_panel,"夜班值班室","等待交接班",600,600)
-	lobby_code=U.label(b,"房间  ------",40,108,520,48,27,U.PAPER,HORIZONTAL_ALIGNMENT_CENTER)
-	lobby_hint=U.label(b,"",40,156,520,30,15,U.MUTED,HORIZONTAL_ALIGNMENT_CENTER)
-	lobby_slots.clear()
-	for i in range(4):
-		var row:=U.panel(b,40,190+i*54,520,48,Color("0c181ad9"))
-		U.rect(row,0,0,4,48,U.RED if i==0 else Color("88c9bd88"))
-		var sl:=U.label(row,"值班员 %02d      等待加入…"%(i+1),22,3,470,42,18,U.MUTED)
-		lobby_slots.append(sl)
-	lobby_status=U.label(b,"",40,406,520,30,15,U.MUTED,HORIZONTAL_ALIGNMENT_CENTER)
-	lobby_ch_btn=U.button(b,"开始章节：序章 · 门诊楼",40,440,520,46,false,19 if phone else 16)
-	lobby_ch_btn.pressed.connect(_lobby_toggle_ch)
-	lobby_start=U.button(b,"统一开始夜班",40,498,300,50,true)
-	lobby_start.disabled=true
-	lobby_start.pressed.connect(func():net.call("start_game"))
-	U.button(b,"离开房间",350,498,210,50).pressed.connect(func():
-		net.call("close")
-		lobby_panel.hide()
-		multiplayer_panel.show()
+	var b := _dialog(lobby_panel, "夜班值班室", "人员交接", 1040, 650)
+	lobby_code = U.label(b,"",330,26,470,50,23,U.TEAL,HORIZONTAL_ALIGNMENT_CENTER)
+	lobby_hint = U.label(b,"",40,98,960,31,16,U.MUTED,HORIZONTAL_ALIGNMENT_CENTER)
+	for i in 4:
+		var x := 40 + i * 240
+		var row := U.panel(b,x+3,139,234,316,Color("0c181abc"))
+		U.rect(row,0,0,234,3,U.RED if i==0 else U.TEAL)
+		var slot := U.label(row,"",4,243,226,68,17,U.PAPER,HORIZONTAL_ALIGNMENT_CENTER)
+		lobby_slots.append(slot)
+		var kick := U.button(row,"移出",158,8,68,36,false,15)
+		kick.pressed.connect(_kick_member.bind(i))
+		kick_buttons.append(kick)
+	U.put(b,team_stage,40,187,960,198)
+	team_stage.setup(4)
+	nickname.placeholder_text = "输入昵称"
+	nickname.max_length = 10
+	U.put(b,nickname,40,470,222,51)
+	nickname.text_changed.connect(func(_value): ready_for_shift = false; _send_profile())
+	U.button(b,"更换人物",274,470,195,51).pressed.connect(func():
+		changing_in_room = true
+		character_page.open(CharacterRoster.current_id())
+		menu.move_child(character_panel,-1)
+		character_panel.show()
 	)
+	lobby_ch_btn = U.button(b,"",481,470,519,51)
+	lobby_ch_btn.pressed.connect(_lobby_toggle_ch)
+	lobby_status = U.label(b,"",40,542,415,60,16,U.MUTED)
+	lobby_start = U.button(b,"开始夜班",481,542,304,60,true)
+	lobby_start.pressed.connect(func():
+		if net.is_host:
+			if not lobby_start.disabled: net.start_game()
+		else:
+			ready_for_shift = not ready_for_shift
+			_send_profile()
+	)
+	U.button(b,"离开房间",800,542,200,60).pressed.connect(_leave_room)
 	_set_lobby_ch(0)
+
+func _kick_member(index: int) -> void:
+	if net.is_host and index > 0 and index < member_ids.size():
+		net.send_event("dismiss",str(member_ids[index]))
+
+func _leave_room() -> void:
+	net.close()
+	lobby_panel.hide()
+	multiplayer_panel.show()
+
+func _send_profile() -> void:
+	if net == null or not net.active or in_game or loading_busy: return
+	if not net.is_host and not member_ids.has(1): return
+	var data := [nickname.text.strip_edges(), CharacterRoster.current_id(), ready_for_shift, ping_ms]
+	profiles[net.my_id] = data
+	net.send_event("profile", JSON.stringify(data))
+	_draw_team()
+
+func _draw_team() -> void:
+	if member_ids.is_empty(): return
+	var waiting := 0
+	for i in 4:
+		var slot: Label = lobby_slots[i]
+		kick_buttons[i].visible = net.is_host and i > 0 and i < member_ids.size()
+		if i >= member_ids.size():
+			slot.text = "空位 · 等待加入"
+			team_stage.dress(i,"")
+			continue
+		var id: int = member_ids[i]
+		var data: Array = profiles.get(id, ["","default",false,-1])
+		var nick: String = data[0] if data[0] != "" else "值班员 %02d" % (i+1)
+		var state := "房主" if id == 1 else ("已准备" if data[2] else "未准备")
+		if id != 1 and not data[2]: waiting += 1
+		var latency := "  %d ms" % int(data[3]) if data[3] >= 0 and id != 1 else ""
+		slot.text = nick + (" · 你" if id == net.my_id else "") + "\n" + state + latency
+		slot.add_theme_color_override("font_color",U.TEAL if id == 1 or data[2] else U.PAPER)
+		team_stage.dress(i,data[1])
+	lobby_status.text = "%d / 4 人    %s" % [member_ids.size(), "等待 %d 人准备" % waiting if waiting else "人员就绪"]
+	lobby_start.disabled = net.is_host and waiting > 0
+	lobby_start.text = "开始夜班" if net.is_host else ("取消准备" if ready_for_shift else "准备")
+
+func _room_event(sender: int, kind: String, text: String) -> void:
+	if not net.active or in_game or loading_busy or text.length() > 256: return
+	if kind == "dismiss" and sender == 1 and text == str(net.my_id):
+		previous_room = ""
+		_leave_room()
+		room_status.text = "房主已将你移出房间"
+	elif kind == "profile":
+		var data = JSON.parse_string(text)
+		if not data is Array or data.size() != 4: return
+		if not data[0] is String or not data[1] is String or not data[2] is bool or not data[3] is float: return
+		if CharacterRoster.find(data[1]).is_empty(): return
+		data[0] = data[0].strip_escapes().left(10)
+		profiles[sender] = data
+		_draw_team()
+	elif kind == "ping" and net.is_host and text.is_valid_int():
+		net.send_event("pong",str(sender) + "/" + text)
+	elif kind == "pong" and sender == 1 and text == str(net.my_id) + "/" + str(ping_stamp):
+		ping_ms = Time.get_ticks_msec() - ping_stamp
+		_send_profile()
+
 
 func _lobby_toggle_ch() -> void:
 	if not (net!=null and bool(net.get("active")) and bool(net.get("is_host"))):return
@@ -622,24 +727,15 @@ func _refresh_lobby(code:String,ids:Array,host:bool)->void:
 		lobby_hint.text="把房间号给队友，输入即可加入"
 	else:
 		lobby_hint.text="把上面的 IP 给队友，在「直连加入」里输入即可加入（同一 WiFi / 热点）"
-	var myid:int=int(net.get("my_id"))
-	for i in range(4):
-		var s:Label=lobby_slots[i]
-		if i<ids.size():
-			var id:int=int(ids[i])
-			var tag:String="已加入"
-			if id==myid:tag="你 · 房主" if host else "你"
-			elif id==1:tag="房主"
-			s.text="值班员 %02d      %s" % [i+1,tag]
-			s.add_theme_color_override("font_color",U.TEAL if id==myid else U.PAPER)
-		else:
-			s.text="值班员 %02d      等待加入…"%(i+1)
-			s.add_theme_color_override("font_color",U.MUTED)
-	lobby_status.text="%d / 4 人   ·   %s" % [ids.size(),"房主可统一开始夜班" if host else "等待房主开始夜班"]
-	lobby_start.disabled=not host
-	if host and net!=null:net.set("selected_chapter",lobby_ch)
+	member_ids = ids.duplicate()
+	for id in profiles.keys():
+		if not ids.has(id): profiles.erase(id)
+	if host:
+		net.selected_chapter = lobby_ch
+		net.send_cmd("lobby_ch",str(lobby_ch))
+	_draw_team()
+	_send_profile()
 	_set_lobby_ch(lobby_ch)
-
 
 func _loading_step(percent:int, text:String)->void:
 	if phone:preload("res://scripts/models.gd").pump_mobile()
@@ -739,7 +835,8 @@ func _menu_focus()->void:
 	# 遮罩下的菜单不接收键盘焦点。
 	if not menu.visible or multiplayer_panel==null:return
 	var blocked:=chapter_panel.visible or settings_panel.visible or multiplayer_panel.visible or (lobby_panel!=null and lobby_panel.visible) or (character_panel!=null and character_panel.visible)
-	for item in [start_button,menu_frame.get_node("Chapters"),menu_frame.get_node("Config"),menu_frame.get_node("Multi"),menu_frame.get_node("Character")]:
+	solo_stage.visible = not blocked
+	for item in [start_button,menu_frame.get_node("Chapters"),menu_frame.get_node("Config"),menu_frame.get_node("Multi"),menu_frame.get_node("Character"),menu_frame.get_node("Intensity")]:
 		item.focus_mode=Control.FOCUS_NONE if blocked else Control.FOCUS_ALL
 
 func _open_settings() -> void:
@@ -768,6 +865,7 @@ func _refresh_char_button() -> void:
 	if char_button==null:return
 	var e:=CharacterRoster.current()
 	character_name.text = str(e.name)
+	solo_stage.dress(0,e.id)
 	var thumb := CharacterRoster.thumb_path(e.id)
 	character_thumb.texture = load(thumb) if thumb != "" else null
 
@@ -782,6 +880,10 @@ func _on_character_confirmed(id:String) -> void:
 		if player!=null:player.set_character(id)
 
 func _on_character_closed() -> void:
+	if changing_in_room:
+		changing_in_room = false
+		ready_for_shift = false
+		_send_profile()
 	_refresh_char_button()
 	if character_panel!=null:character_panel.hide()
 
@@ -921,6 +1023,10 @@ func _paper(parent:Control,heading:String,w:int,h:int)->Panel:
 	return p
 
 func _pause()->void:
+	if shift.console.visible:
+		shift.console.close()
+		return
+	if shift.blocked():return
 	if not in_game or doc_panel.visible or journal_panel.visible or _transitioning:return
 	_save_now()
 	audio.set_ambient(false)
@@ -948,12 +1054,21 @@ func _flash_state(on:bool)->void:
 	watch.flash(on,flash_icon)
 
 func _process(delta:float)->void:
+	if lobby_panel.visible and net != null and net.active and not net.is_host and member_ids.has(1):
+		ping_delay -= delta
+		if ping_delay <= 0:
+			ping_delay = 3.0
+			ping_stamp = Time.get_ticks_msec()
+			net.send_event("ping",str(ping_stamp))
 	# 时间仅由游玩时间推进，暂停、阅读和线索板不会消耗夜班时间。
+	if in_game:
+		shift.tick(delta)
+		if not loading_busy and not _net_pending_join.is_empty() and world.staged.is_empty(): _net_after_enter()
 	if in_game and player!=null and player.input_enabled:
 		watch.tick(delta,world)
 	_tick_state_fx(delta)
 	# 自动保存：游玩中每 2.5s 一次（拿取/阅读时也会立刻存），切后台/暂停时再存一次。
-	if in_game and player!=null and world!=null and world.staged.is_empty() and not pause_panel.visible:
+	if in_game and not loading_busy and player!=null and world!=null and world.staged.is_empty() and not pause_panel.visible:
 		_save_accum+=delta
 		if _save_accum>=2.5:
 			_save_accum=0.0
@@ -969,7 +1084,7 @@ func _process(delta:float)->void:
 		pose_timer-=delta
 		if pose_timer<=0.0:
 			pose_timer=0.1
-			net.call("send_pose",player.global_position,player.yaw,player.pitch,player.flash_on,player.crouching,player.char_id)
+			net.call("send_pose",player.global_position,player.yaw,player.pitch,player.flash_on,player.crouching,player.char_id,player.airborne)
 	_tick_remote(delta)
 	if in_game and deferred_face != "" and not (doc_panel.visible or journal_panel.visible or pause_panel.visible or loading_busy):
 		var message := deferred_face
@@ -1074,6 +1189,7 @@ func _remote_avatar(id: int, skin: String) -> Node3D:
 	return n
 
 func _remove_peer(id: int) -> void:
+	_net_pending_join.erase(id)
 	if remote_players.has(id): remote_players[id].queue_free()
 	remote_players.erase(id)
 	remote_targets.erase(id)
@@ -1081,6 +1197,7 @@ func _remove_peer(id: int) -> void:
 
 var pending_interactions:Array[Array]=[]
 func _net_interact(sender:int,p:Vector3,d:Vector3,e:float)->void:
+	if shift.finished or shift.status.has(str(sender)): return
 	if loading_busy and not in_game:
 		# 联机时，先加载完的队友可能已经捡取钥匙，待交互表完整后再应用。
 		if pending_interactions.size()<128:pending_interactions.append([sender,p,d,e])
@@ -1090,7 +1207,7 @@ func _net_interact(sender:int,p:Vector3,d:Vector3,e:float)->void:
 	world.interact(p,d,e)
 	net_remote_event=false
 
-func _net_pose(sender: int, p: Vector3, yaw: float, pitch: float, flash: bool, crouch: bool, remove: bool, skin := "default") -> void:
+func _net_pose(sender: int, p: Vector3, yaw: float, pitch: float, flash: bool, crouch: bool, remove: bool, skin := "default", airborne := false) -> void:
 	if sender == int(net.get("my_id")): return
 	if remove:
 		_remove_peer(sender)
@@ -1110,8 +1227,9 @@ func _net_pose(sender: int, p: Vector3, yaw: float, pitch: float, flash: bool, c
 		velocity = (p - last.p) / elapsed
 		velocity.y = 0.0
 	remote_targets[sender] = {"p":p, "yaw":yaw, "pitch":clampf(pitch, -1.25, 1.25),
-		"crouch":crouch, "velocity":velocity, "ms":now}
-	n.get_node("Torch").visible = flash
+		"crouch":crouch, "flash":flash, "airborne":airborne, "velocity":velocity, "ms":now}
+	n.get_node("Torch").visible = flash and not shift.status.has(str(sender))
+	if last.is_empty() and shift.status.has(str(sender)): shift.update_cover()
 
 func _tick_remote(delta: float) -> void:
 	for id in remote_targets:
@@ -1124,13 +1242,15 @@ func _tick_remote(delta: float) -> void:
 		lamp.rotation.x = lerpf(lamp.rotation.x, t.pitch, weight)
 		var actor: CharacterActor = remote_actors.get(id)
 		if actor == null: continue
+		if Time.get_ticks_msec() - int(t.ms) > 350: t.velocity = Vector3.ZERO
 		var v: Vector3 = t.velocity.rotated(Vector3.UP, -n.rotation.y)
-		if Time.get_ticks_msec() - int(t.ms) > 350: v = Vector3.ZERO
-		actor.set_motion(v.length() > 0.12, v.length() / PlayerController.SPRINT_SPEED)
+		actor.set_flight(t.airborne, delta)
+		actor.set_motion(not t.airborne and v.length() > 0.12, v.length() / PlayerController.SPRINT_SPEED)
 		actor.set_pose(lamp.rotation.x, t.crouch, Vector2(v.x, v.z), delta)
 		lamp.position.y = float(actor.entry.h) * 0.73 * actor.scale.y
 
 func _net_clear_remote() -> void:
+	pending_interactions.clear()
 	for id in remote_players.keys():
 		var n = remote_players[id]
 		if is_instance_valid(n):n.queue_free()
@@ -1141,11 +1261,20 @@ func _net_clear_remote() -> void:
 	pending_scares.clear()
 
 func _net_event(sender:int,kind:String,text:String)->void:
+	if kind.begins_with("shift_"):
+		shift.receive(sender,kind,text)
+		return
+	if kind in ["profile","ping","pong","dismiss"]:
+		_room_event(sender,kind,text)
+		return
 	if kind=="start":
+		if sender != 1 or loading_busy or in_game: return
+		character_panel.hide()
+		changing_in_room = false
 		if lobby_panel!=null:lobby_panel.hide()
 		var ch_idx:=clampi(int(text) if text!="" else 0,0,1)
 		_enter_with_loading(ch_idx)
-	elif kind=="chapter":
+	elif kind=="chapter" and sender == 1:
 		_net_follow_chapter(text)
 	elif kind=="leave":
 		var me := str(int(net.get("my_id"))) if net!=null else ""
@@ -1162,6 +1291,7 @@ func _net_event(sender:int,kind:String,text:String)->void:
 		if text.length() > 512: return
 		var event = JSON.parse_string(text)
 		if event is Dictionary and _valid_scare(event):
+			if kind == "haunt_request" and event.kind == "cue" and event.msg != "behind": return
 			if loading_busy:
 				if pending_scares.size() < 24: pending_scares.append(event)
 			elif in_game:
@@ -1202,6 +1332,7 @@ func _net_follow_chapter(arg: String) -> void:
 
 func _net_show_done() -> void:
 	if not in_game:return
+	shift.complete()
 	_show_subtitle("后廊铁门已开 · 第一章完成")
 	var session:=current_session
 	await get_tree().create_timer(1.2).timeout
@@ -1221,6 +1352,9 @@ func _net_cmd(cmd: String, arg: String) -> void:
 
 # 1.15：房主收到队友加入：在游戏中就把当前章节+世界快照发给他（中途加入对齐进度）。
 func _net_peer_join(id: int) -> void:
+	if loading_busy:
+		_net_pending_join[id] = true
+		return
 	if not in_game or world==null or player==null:
 		return
 	var snap:=_world_snapshot()
@@ -1252,6 +1386,7 @@ func _net_apply_restore_state(d: Dictionary) -> void:
 	var ws=d.get("world",{})
 	if not ws.is_empty() and world.has_method("import_state"):
 		world.import_state(ws)
+		if d.has("shift"): shift.apply(d.shift)
 		if world.has_method("skip_intro"):world.skip_intro()
 	if d.has("time_of_day"):
 		watch.time_of_day=clampf(float(d.get("time_of_day",watch.time_of_day)),0.0,86399.0)
@@ -1263,6 +1398,8 @@ func _net_apply_restore_state(d: Dictionary) -> void:
 
 # 1.15：加载页结束后应用排队的房主快照，并把积压加入者补发一份状态。
 func _net_after_enter() -> void:
+	if net != null and net.active and net.is_host and shift.world != null:
+		net.send_event("shift_state",JSON.stringify(shift.snapshot()))
 	if not _net_pending_state.is_empty():
 		var st:=_net_pending_state
 		_net_pending_state={}
@@ -1295,6 +1432,20 @@ func _net_host_left() -> void:
 	_refresh_continue()
 
 func _net_members(code:String,ids:Array,host:bool)->void:
+	if ids.is_empty():
+		profiles.clear()
+		member_ids.clear()
+		ping_ms = -1
+		ready_for_shift = false
+		for i in 4: team_stage.dress(i,"")
+		if changing_in_room:
+			character_panel.hide()
+			changing_in_room = false
+	elif in_game or loading_busy:
+		var previous := member_ids
+		member_ids = ids.duplicate()
+		for id in previous:
+			if not member_ids.has(id): shift.departed(id)
 	var active_now:bool = net!=null and bool(net.get("active"))
 	var relay:bool = active_now and str(net.get("mode"))=="relay"
 	var direct:bool = active_now and str(net.get("mode"))=="direct"
@@ -1310,7 +1461,10 @@ func _net_members(code:String,ids:Array,host:bool)->void:
 		elif direct:room_status.text="让队友输入本机 IP：%s  ·  %d/4 人" % [addr,ids.size()]
 		else:room_status.text="跨网络联机：房主点「创建异地房间」，朋友输入 6 位房间号加入"
 	if room_start!=null:
-		room_start.disabled=not (host and (code!="" or direct))
+		if not host and ids.has(1) and (relay or direct):
+			previous_mode = net.mode
+			previous_room = code if relay else addr
+		room_start.disabled = previous_room.is_empty() or active_now
 	# 有成员 = 已建房/已加入，自动切到值班室等候页；已在游戏中（联机中途有人进出）只更新状态，不弹大厅。
 	if lobby_panel!=null:
 		if ids.size()>0 and not in_game and not loading_busy:
@@ -1328,6 +1482,7 @@ func _net_room(msg:String)->void:
 
 func start_game(mode: int, progress:=Callable(), restore:Dictionary={}) -> void:
 	if phone:deck.release_all()
+	shift.stop()
 	current_session+=1
 	menu.visible = false
 	settings_panel.visible = false
@@ -1376,6 +1531,7 @@ func start_game(mode: int, progress:=Callable(), restore:Dictionary={}) -> void:
 			"narrate": _on_narrate,
 			"observe": _on_observe
 		}, progress)
+		nw.equipment.build(nw, chapter)
 		worlds[mode]=nw
 	world=worlds[mode]
 	world.visible=true
@@ -1411,6 +1567,7 @@ func start_game(mode: int, progress:=Callable(), restore:Dictionary={}) -> void:
 			await progress.call(96,"开启住院楼照明" if chapter == 1 else "开启门诊楼照明")
 	world.reset_game()
 	world.horror.share = _share_figure
+	world.horror.request_cue = _request_cue
 	world.horror.request_double = _request_double
 	world.calls.on_press = _press_station
 	played_scares.clear()
@@ -1447,6 +1604,8 @@ func start_game(mode: int, progress:=Callable(), restore:Dictionary={}) -> void:
 	_update_journal()
 	player.input_enabled = true
 	in_game = true
+	shift.begin(world)
+	if restore.has("shift"): shift.apply(restore.shift)
 	world.process_mode=Node.PROCESS_MODE_INHERIT
 	if not restore.is_empty():
 		_update_location()
@@ -1465,13 +1624,15 @@ func back_to_menu(save_it:bool=true) -> void:
 	_narrate_queue.clear()
 	audio.stop_actions()
 	audio.stop_voice()
-	# 1.15：联机中回菜单 = 离开联机，并通知队友。
+	# 1.15：联机中回菜单 = 关闭连接，由房间成员变更通知队友。
 	if net!=null and bool(net.get("active")):
-		net.call("send_event","leave",str(int(net.get("my_id"))))
 		net.call("close")
 	_net_clear_remote()
 	net_remote_event=false
 	if lobby_panel!=null:lobby_panel.hide()
+	_net_pending_join.clear()
+	_net_pending_state.clear()
+	shift.stop()
 	current_session+=1
 	_transitioning=false
 	_carry_journal=[]
@@ -1503,12 +1664,14 @@ func _world_snapshot()->Dictionary:
 		"yaw":player.yaw,"pitch":player.pitch,
 		"journal_entries":journal_entries.duplicate(true),
 		"world":world.export_state(),
+		"shift":shift.snapshot(),
 		"time_of_day":watch.time_of_day
 	}
 
 func _save_now()->void:
 	# 1.15：联机进度不写入单人存档（避免单机「继续夜班」读到联机状态）。
 	if net!=null and bool(net.get("active")):return
+	if shift.blocked():return
 	var d:=_world_snapshot()
 	if d.is_empty():return
 	var f:=FileAccess.open(SAVE_PATH,FileAccess.WRITE)
@@ -1540,6 +1703,7 @@ func _refresh_continue() -> void:
 	var d := _read_save()
 	has_save = not d.is_empty()
 	start_button.text = "开始夜班"
+	menu_frame.get_node("Intensity").text = "异象频率 · " + ["仅剧情","标准","密集"][shift.intensity]
 	if has_save:
 		start_button.text = "继续夜班 · " + ("住院楼" if int(d.get("chapter", 0)) == 1 else "门诊楼")
 
@@ -1598,6 +1762,7 @@ func _close_doc() -> void:
 	_drain_narrate()
 
 func _open_journal() -> void:
+	if shift.blocked() or shift.console.visible: return
 	if pause_panel.visible or doc_panel.visible or _transitioning or not world.staged.is_empty():return
 	audio.set_heartbeat(0.0)
 	prompt_bg.hide();focus_ring.hide()
@@ -1680,6 +1845,10 @@ func _activate_station(index: int) -> void:
 	_save_now()
 
 # 所有客户端都能发现异常。房主按章节和触发点去重后广播，接收端只播放。
+func _request_cue(cue: String) -> void:
+	if cue != "behind" and net != null and net.active and not net.is_host: return
+	_request_scare("cue", cue, Vector3.ZERO, 0, 0)
+
 func _request_double() -> void:
 	_request_scare("double", "", Vector3(13.5,0,0), PI/2, 8.0)
 
@@ -1702,7 +1871,7 @@ func _request_scare(kind: String, msg: String, pos: Vector3, yaw: float, ttl: fl
 		_accept_scare(event)
 
 func _valid_scare(event: Dictionary) -> bool:
-	if event.get("kind") not in ["figure","face","shock","double"] or not event.get("msg") is String: return false
+	if event.get("kind") not in ["figure","face","shock","double","cue"] or not event.get("msg") is String: return false
 	for key in ["ch","x","z","yaw","ttl"]:
 		if typeof(event.get(key)) not in [TYPE_FLOAT, TYPE_INT] or not is_finite(event[key]): return false
 	return absf(event.x) <= 64 and absf(event.z) <= 64 and event.ttl >= 0 and event.ttl <= 15
@@ -1715,11 +1884,16 @@ func _accept_scare(event: Dictionary) -> void:
 	if event.kind == "double":
 		if chapter != 1: return
 		if net == null or not net.active or net.is_host:
-			event.skin = player.char_id
+			event.skin = player.char_id if remote_actors.is_empty() else remote_actors.values().pick_random().char_id
 		elif not event.get("skin") is String or CharacterRoster.find(event.skin).is_empty(): return
 	played_scares[key] = true
 	if net != null and net.active and net.is_host:
 		net.send_event("haunt", JSON.stringify(event))
+	if event.kind == "cue":
+		net_remote_event = true
+		world.horror.play_cue(event.msg, world, player.camera)
+		net_remote_event = false
+		return
 	if event.kind == "double":
 		world.horror.corridor_double(event.skin)
 		world.horror_flicker(Vector3(7, 3, 0), 2.1, false)
@@ -1788,6 +1962,7 @@ func _face_hide() -> void:
 	scare_shade.color.a = 0.0
 
 func _on_clear() -> void:
+	if shift.finished: return
 	if _transitioning:
 		return
 	# 1.15 联机：切章与结算由房主裁决，队友只跟随 "chapter" 事件，不被自己的本地交互触发。
@@ -1827,6 +2002,7 @@ func _on_clear() -> void:
 		await _enter_with_loading(1)
 		_transitioning=false
 		return
+	shift.complete()
 	_show_subtitle("后廊铁门已开 · 第一章完成" if chapter == 1 else "铁门已开 · 本章完成")
 	if net!=null and bool(net.get("active")) and bool(net.get("is_host")):
 		net.call("send_event","chapter","done")
@@ -1938,7 +2114,7 @@ func _unhandled_input(event:InputEvent)->void:
 		get_viewport().set_input_as_handled()
 	elif event is InputEventKey and event.pressed and not event.echo:
 		if not in_game:
-			if not multiplayer_panel.visible and not settings_panel.visible and event.keycode in [KEY_ENTER,KEY_KP_ENTER]:
+			if not lobby_panel.visible and not character_panel.visible and not multiplayer_panel.visible and not settings_panel.visible and event.keycode in [KEY_ENTER,KEY_KP_ENTER]:
 				_start_or_continue()
 			return
 		if pause_panel.visible:return

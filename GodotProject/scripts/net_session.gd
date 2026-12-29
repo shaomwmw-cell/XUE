@@ -121,13 +121,33 @@ func _msg(s: String) -> void:
 	if on_room.is_valid(): on_room.call(s)
 
 
+# 位姿、调查和事件已经由房主转发。关闭引擎的第二层自动转发，
+# 让同一轮离线的玩家只产生一次成员快照，避免向关闭中的 ENet 通道发包。
+var direct_ids: Array = []
+
+@rpc("authority","call_remote","reliable")
+func net_members(ids: Array) -> void:
+	if not active or mode == "relay" or is_host: return
+	for id in direct_ids:
+		if id != my_id and not ids.has(id) and on_pose.is_valid():
+			on_pose.call(id,Vector3.ZERO,0.0,0.0,false,false,true)
+	direct_ids = ids
+	_members()
+
 func _members() -> void:
 	var ids: Array = []
 	if active:
 		if mode == "relay":
 			for id in _relay_ids: ids.append(int(id))
+		elif is_host:
+			ids = _recipients(1)
+			ids.append(1)
+			ids.sort()
+			for id in ids:
+				if id != 1: rpc_id(id,"net_members",ids)
+		elif not direct_ids.is_empty():
+			ids = direct_ids.duplicate()
 		else:
-			for id in get_multiplayer().get_peers(): ids.append(int(id))
 			ids.append(my_id)
 		ids.sort()
 	if on_members.is_valid(): on_members.call(room_code, ids, is_host)
@@ -151,7 +171,8 @@ func _server_gone() -> void:
 
 func _peer_out(id: int) -> void:
 	if on_pose.is_valid(): on_pose.call(int(id), Vector3.ZERO, 0.0, 0.0, false, false, true)
-	_members()
+	# ENet 在同一轮 poll 中可能连续移除多名玩家。等通道清理完成后再广播成员状态。
+	_members.call_deferred()
 
 
 func _peer_server() -> void:
@@ -163,6 +184,7 @@ func _peer_server() -> void:
 
 
 func _peer_fail() -> void:
+	close()
 	_msg("连不上房主，检查是否同一 WiFi / 房间是否过期")
 
 
@@ -195,6 +217,7 @@ func host_direct() -> void:
 	if peer.create_server(GAME_PORT, MAX_PLAYERS - 1) != OK:
 		_msg("无法创建直连房间（9000 端口被占用）")
 		return
+	get_multiplayer().server_relay = false
 	get_multiplayer().multiplayer_peer = peer
 	active = true; is_host = true; _connected = true
 	my_id = 1
@@ -225,12 +248,13 @@ func join_direct(addr: String) -> void:
 	var peer := ENetMultiplayerPeer.new()
 	if peer.create_client(host, port) != OK:
 		_msg("无法连接房主 " + host); return
+	get_multiplayer().server_relay = false
 	get_multiplayer().multiplayer_peer = peer
 	active = true; is_host = false; _connected = false
 	my_id = get_multiplayer().get_unique_id()
 	mode = "direct"
 	room_code = ""
-	direct_addr = host
+	direct_addr = s
 	server_version = -1
 	_msg("正在直连 " + host + " …")
 	_members()
@@ -242,6 +266,7 @@ func host_room() -> void:
 	if peer.create_server(GAME_PORT, MAX_PLAYERS - 1) != OK:
 		_msg("无法创建房间（9000 端口被占用）")
 		return
+	get_multiplayer().server_relay = false
 	get_multiplayer().multiplayer_peer = peer
 	active = true; is_host = true; _connected = true
 	my_id = 1
@@ -278,6 +303,7 @@ func join_room(code: String) -> void:
 	var peer := ENetMultiplayerPeer.new()
 	if peer.create_client(host, port) != OK:
 		_msg("无法连接房主 " + host); return
+	get_multiplayer().server_relay = false
 	get_multiplayer().multiplayer_peer = peer
 	active = true; is_host = false; _connected = false
 	my_id = get_multiplayer().get_unique_id()
@@ -425,6 +451,7 @@ func _tick_relay(dt: float) -> void:
 			_msg("与中转服务器断开，联机结束")
 			if cb.is_valid(): cb.call()
 		elif was_active:
+			if cb.is_valid(): cb.call()
 			_msg("与中转服务器断开，房间已关闭")
 		else:
 			_msg("连不上中转服务器，请检查网络后重试")
@@ -491,20 +518,20 @@ func _relay_dispatch(from: int, d: Array) -> void:
 	var kind := str(d[0]) if d.size() > 0 else ""
 	if kind == "pose":
 		if d.size() >= 8 and on_pose.is_valid():
-			on_pose.call(from, Vector3(float(d[1]), float(d[2]), float(d[3])), float(d[4]), float(d[5]), bool(d[6]), bool(d[7]), false, str(d[8]) if d.size() >= 9 else "default")
+			on_pose.call(from, Vector3(float(d[1]), float(d[2]), float(d[3])), float(d[4]), float(d[5]), bool(d[6]), bool(d[7]), false, str(d[8]) if d.size() >= 9 else "default", bool(d[9]) if d.size() > 9 else false)
 	elif kind == "inter":
 		if d.size() >= 8 and on_interact.is_valid():
 			on_interact.call(from, Vector3(float(d[1]), float(d[2]), float(d[3])), Vector3(float(d[4]), float(d[5]), float(d[6])), float(d[7]))
 	elif kind == "event":
 		if d.size() >= 3 and on_event.is_valid():
 			on_event.call(from, str(d[1]), str(d[2]))
-	elif kind == "start":
+	elif kind == "start" and from == 1:
 		if d.size() >= 2 and on_event.is_valid():
 			on_event.call(1, "start", str(int(d[1])))
-	elif kind == "cmd":
+	elif kind == "cmd" and from == 1:
 		if d.size() >= 3 and on_cmd.is_valid():
 			on_cmd.call(str(d[1]), str(d[2]))
-	elif kind == "state":
+	elif kind == "state" and from == 1:
 		if d.size() >= 3 and typeof(d[2]) == TYPE_DICTIONARY and on_state.is_valid():
 			on_state.call(int(d[1]), d[2])
 
@@ -517,6 +544,7 @@ func close() -> void:
 		_ws = null
 		w.close()
 	_relay_ids.clear()
+	direct_ids.clear()
 	_relay_queue.clear(); _relay_idx = 0
 	_ws_want = ""; _ws_code = ""; _ws_sent = false
 	var was_active := active
@@ -618,6 +646,18 @@ func _tick_scan(dt: float) -> void:
 # 各端用「发起者当时的位置/视线」执行同一 world.interact，
 # 世界构建是确定性的，因此状态自然收敛，无需同步整张状态表。
 
+func _recipients(sender: int) -> Array[int]:
+	var ids: Array[int] = []
+	var mp := get_multiplayer()
+	var enet := mp.multiplayer_peer as ENetMultiplayerPeer
+	if enet == null: return ids
+	for id in mp.get_peers():
+		if id == sender: continue
+		var peer := enet.get_peer(id)
+		if peer != null and peer.get_state() == ENetPacketPeer.STATE_CONNECTED:
+			ids.append(id)
+	return ids
+
 func send_interact(p: Vector3, d: Vector3, e: float) -> void:
 	if not active: return
 	_apply_interact(my_id, p, d, e)
@@ -635,9 +675,8 @@ func net_interact(sender: int, p: Vector3, d: Vector3, e: float) -> void:
 		return
 	_apply_interact(sender, p, d, e)
 	if is_host and mode != "relay":
-		for id in get_multiplayer().get_peers():
-			if int(id) != sender:
-				rpc_id(int(id), "net_interact", sender, p, d, e)
+		for id in _recipients(sender):
+			rpc_id(id, "net_interact", sender, p, d, e)
 
 
 func _apply_interact(sender: int, p: Vector3, d: Vector3, e: float) -> void:
@@ -645,25 +684,24 @@ func _apply_interact(sender: int, p: Vector3, d: Vector3, e: float) -> void:
 
 
 # ---- 位姿（10Hz，unreliable） ----
-func send_pose(p: Vector3, yaw: float, pitch: float, flash: bool, crouch: bool, skin: String = "default") -> void:
+func send_pose(p: Vector3, yaw: float, pitch: float, flash: bool, crouch: bool, skin: String = "default", airborne := false) -> void:
 	if not active: return
 	if mode == "relay":
-		_relay_send(["pose", p.x, p.y, p.z, yaw, pitch, flash, crouch, skin])
+		_relay_send(["pose", p.x, p.y, p.z, yaw, pitch, flash, crouch, skin, airborne])
 		return
-	rpc_id(0 if is_host else 1, "net_pose", my_id, p, yaw, pitch, flash, crouch, skin)
+	rpc_id(0 if is_host else 1, "net_pose", my_id, p, yaw, pitch, flash, crouch, skin, airborne)
 
 
 @rpc("any_peer", "call_remote", "unreliable_ordered")
-func net_pose(sender: int, p: Vector3, yaw: float, pitch: float, flash: bool, crouch: bool, skin: String = "default") -> void:
+func net_pose(sender: int, p: Vector3, yaw: float, pitch: float, flash: bool, crouch: bool, skin: String = "default", airborne := false) -> void:
 	if is_host:
 		sender = get_multiplayer().get_remote_sender_id()
 	elif get_multiplayer().get_remote_sender_id() != 1:
 		return
-	if on_pose.is_valid(): on_pose.call(sender, p, yaw, pitch, flash, crouch, false, skin)
+	if on_pose.is_valid(): on_pose.call(sender, p, yaw, pitch, flash, crouch, false, skin, airborne)
 	if is_host and mode != "relay":
-		for id in get_multiplayer().get_peers():
-			if int(id) != sender:
-				rpc_id(int(id), "net_pose", sender, p, yaw, pitch, flash, crouch, skin)
+		for id in _recipients(sender):
+			rpc_id(id, "net_pose", sender, p, yaw, pitch, flash, crouch, skin, airborne)
 
 
 # ---- 通用事件（惊吓 / 字幕 / 通关） ----
@@ -682,11 +720,10 @@ func net_event(sender: int, kind: String, text: String) -> void:
 	elif get_multiplayer().get_remote_sender_id() != 1:
 		return
 	if on_event.is_valid(): on_event.call(sender, kind, text)
-	if kind == "haunt_request": return
+	if kind in ["haunt_request","shift_use","ping","leave"]: return
 	if is_host and mode != "relay":
-		for id in get_multiplayer().get_peers():
-			if int(id) != sender:
-				rpc_id(int(id), "net_event", sender, kind, text)
+		for id in _recipients(sender):
+			rpc_id(id, "net_event", sender, kind, text)
 
 
 func start_game() -> void:

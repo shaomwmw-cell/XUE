@@ -167,5 +167,8 @@ func run() -> void:
 	check(scene.journal_entries.size() >= 1, "上一章线索板带入新章节（%d 条）" % scene.journal_entries.size())
 	check(saw_loading, "切章经过了加载页过场")
 	print("CLEAR_CHAIN_DONE journal=", scene.journal_entries.size())
+	scene.back_to_menu(false)
+	scene.queue_free()
+	await create_timer(0.15).timeout
 	print("FAILURES=", fails)
 	quit(1 if fails > 0 else 0)

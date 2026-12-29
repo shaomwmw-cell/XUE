@@ -66,7 +66,23 @@ func run() -> void:
 	await create_timer(1.0).timeout
 	check(game.world.flags.has("night_call_0") and game.world.horror.watchers.size() == 1, "调查进度与远处人影")
 	check(actor._blend < 0.05, "停步")
+	var rejoin_limit := Time.get_ticks_msec() + 14000
+	if host:
+		while not game.remote_players.is_empty() and Time.get_ticks_msec() < rejoin_limit: await process_frame
+		while game.remote_players.is_empty() and Time.get_ticks_msec() < rejoin_limit: await process_frame
+		check(game.remote_players.size() == 1,"重新接入")
+	else:
+		await create_timer(0.4).timeout
+		game.back_to_menu(false)
+		await create_timer(0.7).timeout
+		game._open_multiplayer()
+		check(not game.room_start.disabled,"重新加入上局入口")
+		game.room_start.pressed.emit()
+		while (not game.in_game or game.loading_busy) and Time.get_ticks_msec() < rejoin_limit: await process_frame
+		check(game.in_game and game.world.flags.has("night_call_0"),"重新加入并恢复进度")
 	print("COOP_DONE ", failures)
 	await create_timer(1.5 if host else 0.9).timeout
-	net.close()
+	game.back_to_menu(false)
+	game.queue_free()
+	await create_timer(0.15).timeout
 	quit(1 if failures > 0 else 0)
