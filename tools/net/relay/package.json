@@ -1,0 +1,10 @@
+{
+  "name": "nightward-relay",
+  "version": "1.0.0",
+  "private": true,
+  "description": "NightWard remote co-op relay (room codes over WebSocket, zero dependencies)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  }
+}

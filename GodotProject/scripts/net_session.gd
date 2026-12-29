@@ -9,6 +9,13 @@ const GAME_PORT := 9000
 const MAX_PLAYERS := 4
 const KEEP_SEC := 20.0
 const DEFAULT_SERVER := "http://10.105.83.88:8787"
+# 1.16 异地联机：WebSocket 中转（tools/net/relay/server.js 托管发布的公网地址）。
+# 房主与队友都只向外连中转服务，因此跨网络/手机流量也能用，不需要同一 WiFi 或端口映射。
+# 部署：workbuddy_sites_deploy 发布 tools/net/relay → 分享链接带 sharecode，WS 地址为
+#   wss://<域名>/ws?sharecode=<code>；可用 --net-relay-url= 或 user://patch/relay.cfg 覆盖。
+const DEFAULT_RELAY := "wss://nightward-relay.app.workbuddy.host/ws?sharecode=KM6CWJUBBQ"
+const RELAY_TIMEOUT := 12.0
+const RELAY_PING := 8.0
 
 var active: bool = false
 var is_host: bool = false
@@ -41,6 +48,15 @@ var _http: HTTPRequest
 var _keep: float = 0.0
 var _url: String = DEFAULT_SERVER
 var _connected: bool = false
+# 1.16 relay 模式状态
+var relay_url: String = ""
+var _ws: WebSocketPeer = null
+var _ws_want: String = ""          # "create" / "join"
+var _ws_code: String = ""
+var _ws_sent: bool = false
+var _ws_timeout: float = 0.0
+var _ws_ping: float = 0.0
+var _relay_ids: Array = []
 
 
 static func get_session(tree: SceneTree) -> Node:
@@ -88,6 +104,10 @@ func _service_url() -> String:
 
 
 func _local_version() -> int:
+	# 测试钩子：PC 开发机 user://patch/version.cfg 可能残留旧热更版本号，可用 --net-version=N 强制对齐。
+	for a in OS.get_cmdline_user_args():
+		if str(a).begins_with("--net-version="):
+			return int(str(a).substr(14))
 	var c := ConfigFile.new()
 	if c.load("user://patch/version.cfg") != OK: return 0
 	return int(c.get_value("update", "version", 0))
@@ -100,8 +120,11 @@ func _msg(s: String) -> void:
 func _members() -> void:
 	var ids: Array = []
 	if active:
-		for id in get_multiplayer().get_peers(): ids.append(int(id))
-		ids.append(my_id)
+		if mode == "relay":
+			for id in _relay_ids: ids.append(int(id))
+		else:
+			for id in get_multiplayer().get_peers(): ids.append(int(id))
+			ids.append(my_id)
 		ids.sort()
 	if on_members.is_valid(): on_members.call(room_code, ids, is_host)
 
@@ -262,9 +285,206 @@ func join_room(code: String) -> void:
 	_members()
 
 
+# ---- 1.16 异地联机：WebSocket 中转（房间号 6 位，跨网络） ----
+func _relay_url() -> String:
+	var ua := OS.get_cmdline_user_args()
+	for i in ua.size():
+		var a := str(ua[i])
+		if a.begins_with("--net-relay-url="):
+			var u := a.substr(a.find("=") + 1).strip_edges()
+			if u != "": return u
+		elif a == "--net-relay-url" and i + 1 < ua.size():
+			var u2 := str(ua[i + 1]).strip_edges()
+			if u2 != "": return u2
+	var c := ConfigFile.new()
+	if c.load("user://patch/relay.cfg") == OK:
+		var s := str(c.get_value("relay", "url", "")).strip_edges()
+		if s != "": return s
+	var f := FileAccess.open("res://relay_server.cfg", FileAccess.READ)
+	if f != null:
+		var s2 := f.get_as_text().strip_edges()
+		f.close()
+		if s2 != "" and not s2.begins_with("#"):
+			return s2.rstrip("/") + ("" if s2.ends_with("/ws") else "/ws")
+	return DEFAULT_RELAY
+
+
+func host_relay() -> void:
+	close()
+	_relay_open("create", "")
+
+
+func join_relay(code: String) -> void:
+	code = code.strip_edges()
+	if code.length() != 6 or not code.is_valid_int():
+		_msg("请输入 6 位房间号")
+		return
+	close()
+	_relay_open("join", code)
+
+
+func _relay_open(kind: String, code: String) -> void:
+	var url := _relay_url()
+	if url == "" or not (url.begins_with("ws://") or url.begins_with("wss://")):
+		_msg("中转服务器地址未配置")
+		return
+	relay_url = url
+	_ws = WebSocketPeer.new()
+	_ws_want = kind
+	_ws_code = code
+	_ws_sent = false
+	_ws_timeout = RELAY_TIMEOUT
+	_ws_ping = 0.0
+	var err := _ws.connect_to_url(url)
+	if err != OK:
+		_msg("无法连接中转服务器（错误 %d）" % err)
+		_ws = null
+		return
+	_msg("正在创建异地房间…" if kind == "create" else "正在连接房间 " + code + " …")
+	print("[NET] relay connect ", url, " (", kind, " ", code, ")")
+
+
+func _relay_send_raw(o: Dictionary) -> void:
+	if _ws == null: return
+	if _ws.get_ready_state() != WebSocketPeer.STATE_OPEN: return
+	_ws.send_text(JSON.stringify(o))
+
+
+func _relay_send(d: Array, to_id: int = 0) -> void:
+	var o := {"op": "msg", "d": d}
+	if to_id > 0: o["to"] = to_id
+	_relay_send_raw(o)
+
+
+func _tick_relay(dt: float) -> void:
+	if _ws == null: return
+	_ws.poll()
+	var st := _ws.get_ready_state()
+	if st == WebSocketPeer.STATE_CONNECTING:
+		_ws_timeout -= dt
+		if _ws_timeout <= 0.0:
+			print("[NET] relay connect timeout")
+			close()
+			_msg("连接中转服务器超时，请检查网络后重试")
+		return
+	if st == WebSocketPeer.STATE_OPEN:
+		if not _ws_sent:
+			_ws_sent = true
+			if _ws_want == "create":
+				_relay_send_raw({"op": "create", "v": _local_version(), "ch": selected_chapter})
+			else:
+				_relay_send_raw({"op": "join", "code": _ws_code, "v": _local_version()})
+		_ws_ping -= dt
+		if _ws_ping <= 0.0:
+			_ws_ping = RELAY_PING
+			_relay_send_raw({"op": "ping"})
+		while _ws != null and _ws.get_available_packet_count() > 0:
+			var txt := _ws.get_packet().get_string_from_utf8()
+			_on_relay_text(txt)
+		return
+	if st == WebSocketPeer.STATE_CLOSED:
+		var was_active := active and mode == "relay"
+		var was_host := is_host
+		var cb := on_host_left
+		print("[NET] relay ws closed active=", was_active, " host=", was_host)
+		close()
+		if was_active and not was_host:
+			_msg("与中转服务器断开，联机结束")
+			if cb.is_valid(): cb.call()
+		elif was_active:
+			_msg("与中转服务器断开，房间已关闭")
+		else:
+			_msg("连不上中转服务器，请检查网络后重试")
+
+
+func _on_relay_text(txt: String) -> void:
+	var j = JSON.parse_string(txt)
+	if typeof(j) != TYPE_DICTIONARY: return
+	var op := str(j.get("op", ""))
+	if op == "created":
+		active = true; is_host = true; my_id = 1
+		mode = "relay"; room_code = str(j.get("code", "")); direct_addr = relay_url
+		server_version = -1
+		_relay_ids.clear()
+		for v in j.get("members", []): _relay_ids.append(int(v))
+		_relay_ids.sort()
+		print("[NET] relay room created ", room_code, " @ ", relay_url)
+		_msg("房间 " + room_code + " 已创建 · 把 6 位房间号发给朋友，异地也能加入")
+		_members()
+	elif op == "joined":
+		active = true; is_host = false; my_id = int(j.get("id", 2))
+		mode = "relay"; room_code = str(j.get("code", "")); direct_addr = relay_url
+		server_version = -1
+		_relay_ids.clear()
+		for v in j.get("members", []): _relay_ids.append(int(v))
+		_relay_ids.sort()
+		print("[NET] relay joined ", room_code, " as ", my_id)
+		_msg("已加入房间 " + room_code + "（异地中转）")
+		_members()
+	elif op == "members":
+		_relay_ids.clear()
+		for v in j.get("members", []): _relay_ids.append(int(v))
+		_relay_ids.sort()
+		var joined := int(j.get("joined", 0))
+		if is_host and joined > 0 and joined != my_id:
+			_msg("队友加入（%d/4）" % _relay_ids.size())
+			if on_peer_join.is_valid(): on_peer_join.call(joined)
+		_members()
+	elif op == "msg":
+		var from := int(j.get("from", 0))
+		var d = j.get("d", null)
+		if from > 0 and d is Array:
+			_relay_dispatch(from, d)
+	elif op == "left":
+		var lid := int(j.get("id", 0))
+		_relay_ids.clear()
+		for v in j.get("members", []): _relay_ids.append(int(v))
+		_relay_ids.sort()
+		if lid > 0 and on_pose.is_valid():
+			on_pose.call(lid, Vector3.ZERO, 0.0, 0.0, false, false, true)
+		_members()
+	elif op == "host_left":
+		var cb := on_host_left
+		_msg("房主已离开，联机结束")
+		close()
+		if cb.is_valid(): cb.call()
+	elif op == "err":
+		print("[NET] relay err: ", str(j.get("msg", "")))
+		_msg(str(j.get("msg", "连接被拒绝")))
+		close()
+
+
+func _relay_dispatch(from: int, d: Array) -> void:
+	var kind := str(d[0]) if d.size() > 0 else ""
+	if kind == "pose":
+		if d.size() >= 8 and on_pose.is_valid():
+			on_pose.call(from, Vector3(float(d[1]), float(d[2]), float(d[3])), float(d[4]), float(d[5]), bool(d[6]), bool(d[7]), false)
+	elif kind == "inter":
+		if d.size() >= 8 and on_interact.is_valid():
+			on_interact.call(from, Vector3(float(d[1]), float(d[2]), float(d[3])), Vector3(float(d[4]), float(d[5]), float(d[6])), float(d[7]))
+	elif kind == "event":
+		if d.size() >= 3 and on_event.is_valid():
+			on_event.call(from, str(d[1]), str(d[2]))
+	elif kind == "start":
+		if d.size() >= 2 and on_event.is_valid():
+			on_event.call(1, "start", str(int(d[1])))
+	elif kind == "cmd":
+		if d.size() >= 3 and on_cmd.is_valid():
+			on_cmd.call(str(d[1]), str(d[2]))
+	elif kind == "state":
+		if d.size() >= 3 and typeof(d[2]) == TYPE_DICTIONARY and on_state.is_valid():
+			on_state.call(int(d[1]), d[2])
+
+
 func close() -> void:
 	_stop_lan()
 	_stop_scan()
+	if _ws != null:
+		var w := _ws
+		_ws = null
+		w.close()
+	_relay_ids.clear()
+	_ws_want = ""; _ws_code = ""; _ws_sent = false
 	var was_active := active
 	if active and is_host and mode == "room" and room_code != "":
 		_http_get(_url + "/room/close?code=" + room_code)
@@ -281,6 +501,7 @@ func close() -> void:
 
 
 func _process(dt: float) -> void:
+	_tick_relay(dt)
 	if _lan != null:
 		_lan_clock -= dt
 		if _lan_clock <= 0.0:
@@ -366,13 +587,16 @@ func _tick_scan(dt: float) -> void:
 func send_interact(p: Vector3, d: Vector3, e: float) -> void:
 	if not active: return
 	_apply_interact(my_id, p, d, e)
+	if mode == "relay":
+		_relay_send(["inter", p.x, p.y, p.z, d.x, d.y, d.z, e])
+		return
 	rpc("net_interact", my_id, p, d, e)
 
 
 @rpc("any_peer", "call_remote", "reliable")
 func net_interact(sender: int, p: Vector3, d: Vector3, e: float) -> void:
 	_apply_interact(sender, p, d, e)
-	if is_host:
+	if is_host and mode != "relay":
 		for id in get_multiplayer().get_peers():
 			if int(id) != sender:
 				rpc_id(int(id), "net_interact", sender, p, d, e)
@@ -385,13 +609,16 @@ func _apply_interact(sender: int, p: Vector3, d: Vector3, e: float) -> void:
 # ---- 位姿（10Hz，unreliable） ----
 func send_pose(p: Vector3, yaw: float, pitch: float, flash: bool, crouch: bool) -> void:
 	if not active: return
+	if mode == "relay":
+		_relay_send(["pose", p.x, p.y, p.z, yaw, pitch, flash, crouch])
+		return
 	rpc("net_pose", my_id, p, yaw, pitch, flash, crouch)
 
 
 @rpc("any_peer", "call_remote", "unreliable")
 func net_pose(sender: int, p: Vector3, yaw: float, pitch: float, flash: bool, crouch: bool) -> void:
 	if on_pose.is_valid(): on_pose.call(sender, p, yaw, pitch, flash, crouch, false)
-	if is_host:
+	if is_host and mode != "relay":
 		for id in get_multiplayer().get_peers():
 			if int(id) != sender:
 				rpc_id(int(id), "net_pose", sender, p, yaw, pitch, flash, crouch)
@@ -400,13 +627,16 @@ func net_pose(sender: int, p: Vector3, yaw: float, pitch: float, flash: bool, cr
 # ---- 通用事件（惊吓 / 字幕 / 通关） ----
 func send_event(kind: String, text: String) -> void:
 	if not active: return
+	if mode == "relay":
+		_relay_send(["event", kind, text])
+		return
 	rpc("net_event", my_id, kind, text)
 
 
 @rpc("any_peer", "call_remote", "reliable")
 func net_event(sender: int, kind: String, text: String) -> void:
 	if on_event.is_valid(): on_event.call(sender, kind, text)
-	if is_host:
+	if is_host and mode != "relay":
 		for id in get_multiplayer().get_peers():
 			if int(id) != sender:
 				rpc_id(int(id), "net_event", sender, kind, text)
@@ -414,6 +644,10 @@ func net_event(sender: int, kind: String, text: String) -> void:
 
 func start_game() -> void:
 	if active and is_host:
+		if mode == "relay":
+			_relay_send(["start", selected_chapter])
+			if on_event.is_valid(): on_event.call(1, "start", str(selected_chapter))
+			return
 		rpc("net_start", selected_chapter)
 	else:
 		_msg("只有房主可以开始夜班")
@@ -427,6 +661,9 @@ func net_start(ch: int = 0) -> void:
 # 1.15：房主 → 全体指令（大厅换章节等）；call_remote 避免房主本地重复执行。
 func send_cmd(cmd: String, arg: String) -> void:
 	if not (active and is_host): return
+	if mode == "relay":
+		_relay_send(["cmd", cmd, arg])
+		return
 	rpc("net_cmd", cmd, arg)
 
 
@@ -438,6 +675,9 @@ func net_cmd(cmd: String, arg: String) -> void:
 # 1.15：中途加入 / 对齐进度——房主把当前章节与快照发给指定队友。
 func send_state_to(peer_id: int, ch: int, data: Dictionary) -> void:
 	if not (active and is_host): return
+	if mode == "relay":
+		_relay_send(["state", ch, data], peer_id)
+		return
 	rpc_id(peer_id, "net_state", ch, data)
 
 

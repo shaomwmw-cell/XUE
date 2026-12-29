@@ -282,7 +282,7 @@ func _build_menu() -> void:
 	)
 	var row_y:=504 if phone else 502
 	var row_h:=64 if phone else 52
-	var multi:=U.button(mf,"多人联机 · 直连",84,row_y,183,row_h,false,19 if phone else 16)
+	var multi:=U.button(mf,"多人联机 · 合作",84,row_y,183,row_h,false,19 if phone else 16)
 	multi.name="Multi"
 	multi.pressed.connect(_open_multiplayer)
 	var config:=U.button(mf,"游戏设置",279,row_y,183,row_h,false,20 if phone else 19)
@@ -489,17 +489,21 @@ func _build_phone_settings() -> void:
 	)
 
 func _multiplayer_ui() -> void:
-	var mb:=_dialog(multiplayer_panel,"多人联机","房间号 / 直连",560,620)
-	room_label=U.label(mb,"未加入房间",40,110,480,44,28,U.PAPER,HORIZONTAL_ALIGNMENT_CENTER)
-	room_status=U.label(mb,"点「刷新附近房间」找同一 WiFi 的队友，或让队友输入你的 IP",40,154,480,44,15,U.MUTED,HORIZONTAL_ALIGNMENT_CENTER)
+	var mb:=_dialog(multiplayer_panel,"多人联机","异地房间号 / 同 WiFi 直连",560,620)
+	room_label=U.label(mb,"未加入房间",40,104,480,40,27,U.PAPER,HORIZONTAL_ALIGNMENT_CENTER)
+	room_status=U.label(mb,"跨网络联机：房主点「创建异地房间」，朋友输入 6 位房间号加入",40,146,480,42,14,U.MUTED,HORIZONTAL_ALIGNMENT_CENTER)
 	room_status.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
-	direct_hint=U.label(mb,"直连  ·  不需要电脑服务，同一 WiFi / 热点即可",40,202,480,28,16,U.TEAL)
-	direct_input=LineEdit.new()
-	direct_input.placeholder_text="房主 IP 或 IP:端口（异地填映射地址）"
-	U.put(mb,direct_input,40,232,330,48)
-	U.button(mb,"直连加入",380,232,140,48,true).pressed.connect(func():net.call("join_direct",direct_input.text))
-	U.button(mb,"创建直连房间",40,290,230,50,true).pressed.connect(func():net.call("host_direct"))
-	U.button(mb,"刷新附近房间",290,290,230,50).pressed.connect(func():
+	U.label(mb,"① 异地联机 · 跨网络，把 6 位房间号发给朋友",40,192,480,24,15,U.TEAL)
+	room_input=LineEdit.new()
+	room_input.placeholder_text="输入 6 位房间号"
+	room_input.max_length=6
+	room_input.virtual_keyboard_type=LineEdit.KEYBOARD_TYPE_NUMBER
+	U.put(mb,room_input,40,218,270,48)
+	U.button(mb,"加入房间",324,218,196,48,true).pressed.connect(func():net.call("join_relay",room_input.text))
+	U.button(mb,"创建异地房间",40,274,480,50,true).pressed.connect(func():net.call("host_relay"))
+	direct_hint=U.label(mb,"② 同一 WiFi / 热点 · 直连（不经过互联网）",40,334,480,24,15,U.TEAL)
+	U.button(mb,"创建直连房间",40,360,230,44).pressed.connect(func():net.call("host_direct"))
+	U.button(mb,"刷新附近房间",290,360,230,44).pressed.connect(func():
 		_net_rooms.clear()
 		for sb in _scan_btns:sb.visible=false
 		room_status.text="正在搜索同一 WiFi 下的房间…"
@@ -507,21 +511,18 @@ func _multiplayer_ui() -> void:
 	)
 	_scan_btns.clear()
 	for i in 2:
-		var sb:=U.button(mb,"",40,348+i*48,480,44,false,16)
+		var sb:=U.button(mb,"",40,410+i*42,480,38,false,15)
 		sb.visible=false
 		sb.pressed.connect(_join_scanned.bind(i))
 		_scan_btns.append(sb)
-	U.label(mb,"房间号（需在电脑上运行 patch/server.py）",40,448,340,26,14,U.MUTED)
-	room_input=LineEdit.new()
-	room_input.placeholder_text="6 位数字"
-	room_input.max_length=6
-	U.put(mb,room_input,40,478,220,46)
-	U.button(mb,"加入房间",270,478,120,46).pressed.connect(func():net.call("join_room",room_input.text))
-	U.button(mb,"创建房间",400,478,120,46).pressed.connect(func():net.call("host_room"))
-	room_start=U.button(mb,"开始夜班",40,536,230,48,false,19 if phone else 16)
+	direct_input=LineEdit.new()
+	direct_input.placeholder_text="房主 IP 或 IP:端口"
+	U.put(mb,direct_input,40,500,330,44)
+	U.button(mb,"直连加入",380,500,140,44).pressed.connect(func():net.call("join_direct",direct_input.text))
+	room_start=U.button(mb,"开始夜班",40,552,230,44,false,19 if phone else 16)
 	room_start.disabled=true
 	room_start.pressed.connect(func():net.call("start_game"))
-	U.button(mb,"返回主菜单",290,536,230,48).pressed.connect(func():
+	U.button(mb,"返回主菜单",290,552,230,44).pressed.connect(func():
 		net.call("close")
 		_net_members("",[],false)
 		multiplayer_panel.hide()
@@ -542,7 +543,7 @@ func _net_scan(rooms: Array) -> void:
 			sb.visible=true
 		else:
 			sb.visible=false
-	room_status.text=("找到 %d 个附近房间，点下面的按钮直接加入" % rooms.size()) if rooms.size()>0 else "没搜到房间：确认房主已点「创建直连房间」，且两台设备在同一 WiFi / 热点"
+	room_status.text=("找到 %d 个附近房间，点下面的按钮直接加入" % rooms.size()) if rooms.size()>0 else "没搜到附近房间：同一 WiFi 请房主点「创建直连房间」；异地请用上面的 6 位房间号"
 
 func _build_lobby() -> void:
 	# 建房/加入后的「夜班值班室」等候页：成员槽位 + 房主选章节 + 房主统一开始。
@@ -585,9 +586,15 @@ func _set_lobby_ch(ch: int) -> void:
 
 func _refresh_lobby(code:String,ids:Array,host:bool)->void:
 	if lobby_panel==null:return
+	var relay:bool=str(net.get("mode"))=="relay" and bool(net.get("active"))
 	var addr:String=str(net.get("direct_addr"))
 	lobby_code.text=("房间号   "+code) if code!="" else ("直连地址   "+addr)
-	lobby_hint.text="把房间号给队友，在同一 WiFi 下输入即可加入" if code!="" else "把上面的 IP 给队友，在「直连加入」里输入即可加入"
+	if relay:
+		lobby_hint.text="把 6 位房间号发给朋友，异地也能加入（无需同一 WiFi）"
+	elif code!="":
+		lobby_hint.text="把房间号给队友，输入即可加入"
+	else:
+		lobby_hint.text="把上面的 IP 给队友，在「直连加入」里输入即可加入（同一 WiFi / 热点）"
 	var myid:int=int(net.get("my_id"))
 	for i in range(4):
 		var s:Label=lobby_slots[i]
@@ -729,7 +736,7 @@ func _open_multiplayer() -> void:
 	if not settings_panel.visible and not (lobby_panel!=null and lobby_panel.visible) and not start_button.disabled:
 		multiplayer_panel.show()
 		if direct_hint!=null:
-			direct_hint.text="直连  ·  不需要电脑服务  ·  本机 %s / v%d" % [str(net.call("local_ip")),int(net.call("_local_version"))]
+			direct_hint.text="② 同 WiFi 直连 · 本机 %s / v%d" % [str(net.call("local_ip")),int(net.call("_local_version"))]
 		net.call("_members")
 
 func _build_hud() -> void:
@@ -969,6 +976,11 @@ func _init_net()->void:
 		if i+1<ua.size():net.call("join_room",ua[i+1])
 	elif "--net-direct-host" in ua:
 		net.call("host_direct")
+	elif "--net-relay-host" in ua:
+		net.call("host_relay")
+	elif "--net-relay-join" in ua:
+		var k:=ua.find("--net-relay-join")
+		if k+1<ua.size():net.call("join_relay",ua[k+1])
 	elif "--net-direct-join" in ua:
 		var j:=ua.find("--net-direct-join")
 		if j+1<ua.size():net.call("join_direct",ua[j+1])
@@ -1165,16 +1177,20 @@ func _net_host_left() -> void:
 	_refresh_continue()
 
 func _net_members(code:String,ids:Array,host:bool)->void:
-	var direct:bool = str(net.get("mode"))=="direct" and bool(net.get("active"))
-	var addr:String = str(net.get("direct_addr"))
+	var active_now:bool = net!=null and bool(net.get("active"))
+	var relay:bool = active_now and str(net.get("mode"))=="relay"
+	var direct:bool = active_now and str(net.get("mode"))=="direct"
+	var addr:String = str(net.get("direct_addr")) if net!=null else ""
 	if room_label!=null:
 		if code!="":room_label.text="房间   "+code
 		elif direct:room_label.text="直连   "+addr
 		else:room_label.text="未加入房间"
 	if room_status!=null:
-		if code!="":room_status.text="夜班值班中  %d/4 人"%ids.size()
+		if relay:
+			room_status.text=("异地房间 %s · %d/4 人 · 把房间号发给朋友即可加入" % [code,ids.size()]) if ids.size()>0 else "正在连接异地房间…"
+		elif code!="":room_status.text="夜班值班中  %d/4 人"%ids.size()
 		elif direct:room_status.text="让队友输入本机 IP：%s  ·  %d/4 人" % [addr,ids.size()]
-		else:room_status.text="创建房间，或输入队友的 6 位房间号"
+		else:room_status.text="跨网络联机：房主点「创建异地房间」，朋友输入 6 位房间号加入"
 	if room_start!=null:
 		room_start.disabled=not (host and (code!="" or direct))
 	# 有成员 = 已建房/已加入，自动切到值班室等候页；已在游戏中（联机中途有人进出）只更新状态，不弹大厅。

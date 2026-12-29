@@ -312,6 +312,58 @@ WebRTC 按 §12 结论暂缓（换引擎/GDExtension 是另一个量级的改动
 
 - WebRTC P2P 打洞（§12 引擎无模块）；公共信令/房间号服务（8787 仍需电脑跑 `patch/server.py`）；断线重连；队友名字、语音、表情；4 人房满载实测；真机双机实测；跨平台（PC↔手机已同一 ENet 协议，模拟器/真机未实测）。
 
+## 14. 1.16 异地联机落地：WebSocket 中转 + 6 位房间号（2026-12-29）
+
+> 结论：WebRTC 在本引擎不可用（§12），ENet 又无法打洞/端口映射；1.16 改走「公网中转」路线 —— 房主与队友都只**向外**连一台轻量中转服务（WorkBuddy 托管发布的 Node 单端口服务），不需要同一 WiFi、不用路由器映射、不依赖谁家电脑常开。
+
+### 14.1 架构
+
+```
+房主(PC/手机) ──wss──▶ ┌────────────────────────────┐ ◀──wss── 队友(手机/PC)
+                       │ tools/net/relay/server.js   │
+                       │ 零依赖 Node：HTTP 健康检查 + │
+                       │ WebSocket 房间（≤4 人）      │
+                       └────────────────────────────┘
+```
+
+- **服务端** `tools/net/relay/server.js`（零依赖、单端口读 `PORT`、绑 `0.0.0.0`）：
+  - `GET /` 或 `/health` → `{ok,service:"nightward-relay",rooms,clients,uptime}`。
+  - WebSocket 任意路径（推荐 `/ws`）：手写 RFC6455 握手/分帧/掩码/分片/控制帧，256KB 帧上限，20s 服务端 ping、75s 无活动断开。
+  - 房间协议（JSON 文本帧）：`create{v}` → `created{code,id,members}`（房主 id=1）；`join{code,v}` → `joined{code,id,members}` 并向同房其他人广播 `members{joined}`；`msg{d,to?}` → 默认广播给房间内其他人，带 `to` 只发指定 id；`left{id,members}`；房主离开 / `close_room` → 其余人收 `host_left` 并解散；`err{msg}`（房间不存在 / 已满 / 版本不一致）；`ping`/`pong`。
+  - 版本校验：房主与加入者 `v>0` 且不等 → 拒绝；PC 开发机可用 `--net-version=N` 对齐（默认读 `user://patch/version.cfg`，可能残留旧热更版本号）。
+  - 房间只在内存，随机 6 位码（100000~999999），上限 4 人。
+- **客户端** `net_session.gd` 新增 `mode="relay"`：
+  - `host_relay()` / `join_relay(code)` → `WebSocketPeer.connect_to_url(DEFAULT_RELAY)`，连上后发 create/join；`_tick_relay()` 在 `_process` 里 poll / 连接超时 12s / 心跳 8s 一次 ping / 收包派发。
+  - 地址解析 `_relay_url()` 优先级：`--net-relay-url=<url>` > `user://patch/relay.cfg [relay] url` > `res://relay_server.cfg` > `DEFAULT_RELAY`。
+  - 收发：`send_interact / send_pose / send_event / start_game / send_cmd / send_state_to` 在 relay 模式改走 `_relay_send([...])`（中转广播即全员可达，房主不再二次转发）；收到 `msg` → `_relay_dispatch()` 还原成 `on_pose / on_interact / on_event / on_cmd / on_state` 回调，主程序与章节脚本无改动。
+  - 成员与回调：`_relay_ids` 维护成员表（`_members()` 在 relay 模式用它）；加入 → 房主 `on_peer_join(id)`（中途加入快照逻辑照旧）；离开 → `on_pose(id,…,remove=true)` + 成员刷新；房主离开 → `on_host_left`（回菜单不存档）；与中转断开 / 连接失败走 `[NET] relay ...` 日志与 `room_status` 提示。
+  - **公开地址**：`DEFAULT_RELAY = "wss://nightward-relay.app.workbuddy.host/ws?sharecode=KM6CWJUBBQ"`（平台分享链接需带 `sharecode`，WS 同样带上；不带时平台返回 HTML 门户页）。
+- **联机面板** `_multiplayer_ui()` 重排：① 异地联机（6 位房间号输入 + 加入房间 / 创建异地房间，数字键盘）；② 同一 WiFi 直连（创建直连房间 / 刷新附近房间 / 两行扫描结果 / IP 直连输入）；底部 开始夜班 / 返回主菜单。主菜单按钮改名「多人联机 · 合作」，大厅文案区分 relay / 直连。CLI 新增 `--net-relay-host` / `--net-relay-join <code>`。
+
+### 14.2 现在怎么联机（1.16+）
+
+- **异地（推荐，跨网络 / 手机流量均可）**：房主「多人联机 · 合作」→「创建异地房间」→ 大厅显示 6 位房间号 → 朋友输入房间号点「加入房间」→ 房主选章节 →「统一开始夜班」（2~4 人）。
+- **同一 WiFi / 热点**：仍可「创建直连房间」→ 另一端「刷新附近房间」点列表加入，或 IP 直连（不过互联网，延迟更低）。
+- 两端版本不一致会被中转拒绝并提示「版本不一致（房主 X / 你 Y）」。
+
+### 14.3 部署
+
+- 目录 `tools/net/relay/`（`server.js`、`package.json`、`selftest.js`）；`workbuddy_sites_deploy` 发布（Node，`installCmd:""`，`startCmd:"node server.js"`，appName「回魂夜联机中转」，domainPrefix `nightward-relay`）。
+- 分享链接 `https://nightward-relay.app.workbuddy.host/?sharecode=KM6CWJUBBQ`；健康检查需带 sharecode：`https://nightward-relay.app.workbuddy.host/health?sharecode=KM6CWJUBBQ`。
+- 重新发布（更新中转代码）后 sharecode 可能变化：以新 shareLink 为准更新 `DEFAULT_RELAY` 并重编 APK，或让用户用 `user://patch/relay.cfg` 覆盖地址。
+- 本机跑：`cd tools/net/relay && PORT=8790 node server.js`；协议自测 `node selftest.js 127.0.0.1 8790`。
+
+### 14.4 验收
+
+- `node selftest.js`：13 PASS（create / join / 广播 / 单发 / 离开 / 房主离开 / 错误房间 / 版本不一致）。
+- `tools/env_pass/opt_22/net_relay_e2e.gd` + `run_relay_e2e.py`：三个无头进程（host / client / late）经**公网中转**跑与 1.15 相同的端到端断言，全部 FAILURES=0（本地中转与公网中转各跑一遍）。
+- 模拟器：`verify_release.py --code 19 --label 1.16 --cold` PASS；PC 房主 + 模拟器 1.16 APK 客端经公网中转实测（输入房间号加入 → 统一开局 → 位姿/交互同步），记录见 `tools/env_pass/opt_22/验证.txt`。
+- 模拟器 DNS：`emu.ps1` 增加 `-dns-server 223.5.5.5,8.8.8.8`（宿主默认 DNS 拒绝查询时模拟器解析不了域名），并修掉 `$ErrorActionPreference='Stop'` 导致 boot 轮询提前抛错退出的问题。
+
+### 14.5 尚未做
+
+- 断线重连（中转断开目前直接结束会话）、房主迁移；4 人满载与真机双机/真异地实测；语音；托管沙箱若长时间无流量休眠，首次连接可能慢（客户端 12s 超时）。
+
 ---
 
-*文档完。相关：主设计文档 §6「联机设计」；现有实现 `GodotProject/scripts/net_session.gd`（ENet 直连与房间号服务）。*
+*文档完。相关：主设计文档 §6「联机设计」；现有实现 `GodotProject/scripts/net_session.gd`（ENet 直连 + WebSocket 中转）与 `tools/net/relay/server.js`（中转服务）。*
