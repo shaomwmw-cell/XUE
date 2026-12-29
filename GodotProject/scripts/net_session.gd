@@ -13,7 +13,9 @@ const DEFAULT_SERVER := "http://10.105.83.88:8787"
 # 房主与队友都只向外连中转服务，因此跨网络/手机流量也能用，不需要同一 WiFi 或端口映射。
 # 部署：workbuddy_sites_deploy 发布 tools/net/relay → 分享链接带 sharecode，WS 地址为
 #   wss://<域名>/ws?sharecode=<code>；可用 --net-relay-url= 或 user://patch/relay.cfg 覆盖。
-const DEFAULT_RELAY := "wss://nightward-relay.app.workbuddy.host/ws?sharecode=KM6CWJUBBQ"
+# 1.17 双中转：优先用自购轻量云，连不上时自动回退到原云端中转（两边按同样顺序尝试，保证进同一台）。
+const DEFAULT_RELAY := "ws://47.95.230.23:8790/ws"
+const BACKUP_RELAY := "wss://nightward-relay.app.workbuddy.host/ws?sharecode=KM6CWJUBBQ"
 const RELAY_TIMEOUT := 12.0
 const RELAY_PING := 8.0
 
@@ -57,6 +59,8 @@ var _ws_sent: bool = false
 var _ws_timeout: float = 0.0
 var _ws_ping: float = 0.0
 var _relay_ids: Array = []
+var _relay_queue: Array = []
+var _relay_idx: int = 0
 
 
 static func get_session(tree: SceneTree) -> Node:
@@ -286,27 +290,33 @@ func join_room(code: String) -> void:
 
 
 # ---- 1.16 异地联机：WebSocket 中转（房间号 6 位，跨网络） ----
-func _relay_url() -> String:
+# 返回按优先级排好的中转地址表：显式覆盖（CLI / cfg）只给一个；否则 [自有服务器, 云端备用]。
+func _relay_urls() -> Array:
 	var ua := OS.get_cmdline_user_args()
 	for i in ua.size():
 		var a := str(ua[i])
 		if a.begins_with("--net-relay-url="):
 			var u := a.substr(a.find("=") + 1).strip_edges()
-			if u != "": return u
+			if u != "": return [u]
 		elif a == "--net-relay-url" and i + 1 < ua.size():
 			var u2 := str(ua[i + 1]).strip_edges()
-			if u2 != "": return u2
+			if u2 != "": return [u2]
 	var c := ConfigFile.new()
 	if c.load("user://patch/relay.cfg") == OK:
 		var s := str(c.get_value("relay", "url", "")).strip_edges()
-		if s != "": return s
+		if s != "": return [s]
 	var f := FileAccess.open("res://relay_server.cfg", FileAccess.READ)
 	if f != null:
 		var s2 := f.get_as_text().strip_edges()
 		f.close()
 		if s2 != "" and not s2.begins_with("#"):
-			return s2.rstrip("/") + ("" if s2.ends_with("/ws") else "/ws")
-	return DEFAULT_RELAY
+			return [s2.rstrip("/") + ("" if s2.ends_with("/ws") else "/ws")]
+	return [DEFAULT_RELAY, BACKUP_RELAY]
+
+
+func _relay_url() -> String:
+	var us := _relay_urls()
+	return str(us[0]) if us.size() > 0 else DEFAULT_RELAY
 
 
 func host_relay() -> void:
@@ -324,24 +334,45 @@ func join_relay(code: String) -> void:
 
 
 func _relay_open(kind: String, code: String) -> void:
-	var url := _relay_url()
+	var urls := _relay_urls()
+	if urls.is_empty():
+		_msg("中转服务器地址未配置")
+		return
+	_relay_queue = urls
+	_relay_idx = 0
+	_ws_want = kind
+	_ws_code = code
+	_relay_try()
+
+
+# 连当前候选地址；连接失败/超时后由 _relay_next() 依次回退到备用。
+func _relay_try() -> void:
+	var url := str(_relay_queue[_relay_idx])
 	if url == "" or not (url.begins_with("ws://") or url.begins_with("wss://")):
 		_msg("中转服务器地址未配置")
 		return
 	relay_url = url
 	_ws = WebSocketPeer.new()
-	_ws_want = kind
-	_ws_code = code
 	_ws_sent = false
 	_ws_timeout = RELAY_TIMEOUT
 	_ws_ping = 0.0
 	var err := _ws.connect_to_url(url)
 	if err != OK:
+		if _relay_next(): return
 		_msg("无法连接中转服务器（错误 %d）" % err)
 		_ws = null
 		return
-	_msg("正在创建异地房间…" if kind == "create" else "正在连接房间 " + code + " …")
-	print("[NET] relay connect ", url, " (", kind, " ", code, ")")
+	_msg("正在创建异地房间…" if _ws_want == "create" else "正在连接房间 " + _ws_code + " …")
+	print("[NET] relay connect ", url, " (", _ws_want, " ", _ws_code, ")")
+
+
+func _relay_next() -> bool:
+	if _relay_idx + 1 >= _relay_queue.size():
+		return false
+	_relay_idx += 1
+	print("[NET] relay fallback -> ", str(_relay_queue[_relay_idx]))
+	_relay_try()
+	return true
 
 
 func _relay_send_raw(o: Dictionary) -> void:
@@ -364,6 +395,7 @@ func _tick_relay(dt: float) -> void:
 		_ws_timeout -= dt
 		if _ws_timeout <= 0.0:
 			print("[NET] relay connect timeout")
+			if _relay_next(): return
 			close()
 			_msg("连接中转服务器超时，请检查网络后重试")
 		return
@@ -387,6 +419,7 @@ func _tick_relay(dt: float) -> void:
 		var was_host := is_host
 		var cb := on_host_left
 		print("[NET] relay ws closed active=", was_active, " host=", was_host)
+		if not was_active and _relay_next(): return
 		close()
 		if was_active and not was_host:
 			_msg("与中转服务器断开，联机结束")
@@ -484,6 +517,7 @@ func close() -> void:
 		_ws = null
 		w.close()
 	_relay_ids.clear()
+	_relay_queue.clear(); _relay_idx = 0
 	_ws_want = ""; _ws_code = ""; _ws_sent = false
 	var was_active := active
 	if active and is_host and mode == "room" and room_code != "":

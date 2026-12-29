@@ -366,4 +366,32 @@ WebRTC 按 §12 结论暂缓（换引擎/GDExtension 是另一个量级的改动
 
 ---
 
-*文档完。相关：主设计文档 §6「联机设计」；现有实现 `GodotProject/scripts/net_session.gd`（ENet 直连 + WebSocket 中转）与 `tools/net/relay/server.js`（中转服务）。*
+## 15. 1.17 自购轻量云做主中转 + 云端备用自动回退（2026-12-29）
+
+> 动机：WorkBuddy 托管的中转与应用账号绑定，换账号/删应用就失效；用户自购阿里云轻量（47.95.230.23:8790）部署同一份 `server.js`，让游戏优先走自己的服务器、连不上再自动回退到云端备用。
+
+### 15.1 服务器侧（阿里云轻量，CentOS 8.3，1C1G，公网 47.95.230.23）
+
+- 文件：`/opt/nightward-relay/{server.js,package.json,selftest.js}`（与仓库 `tools/net/relay/` 完全一致）。
+- 常驻：`/etc/systemd/system/nightward-relay.service` → `PORT=8790 /usr/local/bin/node /opt/nightward-relay/server.js`，`Restart=always`、`WantedBy=multi-user.target`。
+- 防火墙：阿里云控制台 → 轻量应用服务器 → 安全 → 防火墙 → 添加规则 TCP `8790`，源 `0.0.0.0/0`（实测添加后外部 `/health` 返回 200）。
+- 验证：本机 `node selftest.js 127.0.0.1 8790` 13 PASS；外部 `http://47.95.230.23:8790/health` 200；三进程 `run_relay_e2e.py ws://47.95.230.23:8790/ws` 全 PASS。
+- 明文 `ws://`：不走域名/80/443，无需备案，也不用证书；4 人 10Hz 位姿对延迟不敏感（同省 20~40ms）。
+
+### 15.2 客户端双中转（`net_session.gd`）
+
+- `DEFAULT_RELAY = "ws://47.95.230.23:8790/ws"`（主），`BACKUP_RELAY = "wss://nightward-relay.app.workbuddy.host/ws?sharecode=KM6CWJUBBQ"`（备）。
+- `_relay_urls()` 按优先级返回候选：显式覆盖（`--net-relay-url=` / `user://patch/relay.cfg` / `res://relay_server.cfg`）只给一个；否则 `[主, 备]`。
+- `_relay_open()` → `_relay_try()` 连当前候选；连接失败（`connect_to_url` 报错）、12s 连接超时、未激活即 `STATE_CLOSED` 时 `_relay_next()` 依次回退，日志 `[NET] relay fallback -> ...`。
+- **一致顺序保证同房**：两端都按「主→备」尝试，只要主服务器可用就都落在主上；主不可用时都落到备上。已建房/已加入（`active=true`）后再断开不回退，直接结束会话（避免换服后房间丢失）。
+- 注意：若主服务器在线但房间里没有对方（例如一方此前已回退到备），不会跨服务器补连，重启房间即可。
+
+### 15.3 验收（1.17 / code20）
+
+- `diag_fallback.gd`：主地址故意指向 `ws://127.0.0.1:1/ws` → 12s 超时 → `fallback -> 云端 wss` → 成功建房（`FALLBACK active=true`）。
+- `run_relay_e2e.py ws://47.95.230.23:8790/ws`：host/client/late 三进程 27 项断言全 PASS。
+- 模拟器：`verify_release.py --code 20 --label 1.17 --cold` PASS；`sim_net_live.py`（默认主地址、无 `--net-relay-url`）：PC 房主 + 模拟器 1.17 APK 经自购服务器联机实测通过（见 `tools/env_pass/opt_22/验证.txt`）。
+
+---
+
+*文档完。相关：主设计文档 §6「联机设计」；现有实现 `GodotProject/scripts/net_session.gd`（ENet 直连 + WebSocket 中转 + 主备回退）与 `tools/net/relay/server.js`（中转服务）。*
