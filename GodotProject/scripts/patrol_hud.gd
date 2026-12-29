@@ -23,6 +23,12 @@ var state_label:Label
 var _guide_accum:=0.0
 var _goal:=""
 var _guide_shown:=""
+# 1.14：手电电量条（按钮内）与体力条（左下）
+var battery_bg:ColorRect
+var battery_bar:ColorRect
+var stamina_bg:ColorRect
+var stamina_bar:ColorRect
+var _vital_phone:=false
 
 func shade(parent:Control,rect:Rect2,reverse:=false)->void:
 	var fade:=GradientTexture2D.new()
@@ -106,6 +112,7 @@ func build(ui:Control,game)->void:
 	torch.pressed.connect(func():
 		if game.player!=null and game.player.input_enabled:game.player.set_flash(not game.player.flash_on)
 	)
+	_vital_widgets(ui,torch,false)
 	meter=Control.new()
 	meter.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	U.put(ui,meter,29,578,404,49)
@@ -153,6 +160,7 @@ func _build_phone(ui:Control,game)->void:
 	torch.pressed.connect(func():
 		if game.player!=null and game.player.input_enabled:game.player.set_flash(not game.player.flash_on)
 	)
+	_vital_widgets(ui,torch,true)
 	meter=Control.new()
 	meter.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	U.put(ui,meter,26,86,570,46)
@@ -161,6 +169,36 @@ func _build_phone(ui:Control,game)->void:
 	U.rect(ribbon,0,0,3,42,GOLD)
 	text(ribbon,"任务",14,0,54,42,20,GOLD)
 	objective=text(ribbon,"",74,0,460,42,21)
+
+func _vital_widgets(ui:Control, btn:Button, phone_layout:bool)->void:
+	# 手电电量条：电脑画在手电按钮下沿；手机端按钮由触控层自绘（原按钮隐藏），改画在右下角按钮正下方。
+	_vital_phone=phone_layout
+	if phone_layout:
+		battery_bg=U.rect(ui,1150,700,92,5,Color("20302f"))
+		battery_bar=U.rect(ui,1150,700,92,5,MINT)
+		stamina_bg=U.rect(ui,26,700,160,5,Color("20302f"))
+		stamina_bar=U.rect(ui,26,700,160,5,MINT)
+	else:
+		battery_bg=U.rect(btn,38,42,66,4,Color("20302f"))
+		battery_bar=U.rect(btn,38,42,66,4,MINT)
+		stamina_bg=U.rect(ui,26,696,181,4,Color("20302f"))
+		stamina_bar=U.rect(ui,26,696,181,4,MINT)
+	for w in [battery_bg,battery_bar,stamina_bg,stamina_bar]:
+		w.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	stamina_bg.visible=false
+	stamina_bar.visible=false
+
+func set_vitals(battery:float, on:bool, low:bool, stamina_val:float, exhausted_flag:bool)->void:
+	if battery_bar==null:return
+	var bw:float=92.0 if _vital_phone else 66.0
+	battery_bar.size.x=bw*clampf(battery,0.0,1.0)
+	battery_bar.color=Color("e0673f") if low else (GOLD if on else MINT)
+	var sw:float=160.0 if _vital_phone else 181.0
+	stamina_bar.size.x=sw*clampf(stamina_val,0.0,1.0)
+	stamina_bar.color=Color("e0673f") if exhausted_flag else MINT
+	var show_stamina:bool=stamina_val<0.995 or exhausted_flag
+	stamina_bg.visible=show_stamina
+	stamina_bar.visible=show_stamina
 
 func flash(on:bool,icon:Control)->void:
 	icon.modulate=Color("ffbc68") if on else Color.WHITE
@@ -173,6 +211,7 @@ func reset(world)->void:
 	last_state=-1
 	last_second=-1
 	time_of_day=START
+	set_vitals(1.0,false,false,1.0,false)
 	tick(0,world)
 
 func tick(delta:float,world)->void:

@@ -154,9 +154,18 @@ func run() -> void:
 
 	check(w.collected.has("badge"), "已持有保安门禁卡")
 	check(w.doors.back_corridor.open, "后廊铁门已开启（通关条件）")
-	await create_timer(1.5).timeout
-	check(scene.doc_panel.visible and scene.doc_title.text == "序章完成", "弹出「序章完成」结算")
-	check(not p.input_enabled, "通关后停用玩家输入")
+	# 1.14：序章通关不再停在结算页，自动过加载页进入第一章 · 住院楼（无需重开游戏）
+	var saw_loading := false
+	var deadline := Time.get_ticks_msec() + 120000
+	while Time.get_ticks_msec() < deadline and not (scene.chapter == 1 and scene.in_game and not scene._transitioning and scene.world != null and scene.world.has_method("chapter_goal")):
+		if scene.loading_busy or (scene.loading != null and scene.loading.active):
+			saw_loading = true
+		await process_frame
+	check(scene.chapter == 1, "序章通关后自动切到第一章 chapter=%d" % scene.chapter)
+	check(scene.world != null and scene.world.has_method("chapter_goal"), "世界已切到住院楼")
+	check(scene.player != null and scene.player.global_position.distance_to(scene.world.spawn_pos) < 0.3, "玩家已出生在住院楼走廊")
+	check(scene.journal_entries.size() >= 1, "上一章线索板带入新章节（%d 条）" % scene.journal_entries.size())
+	check(saw_loading, "切章经过了加载页过场")
 	print("CLEAR_CHAIN_DONE journal=", scene.journal_entries.size())
 	print("FAILURES=", fails)
 	quit(1 if fails > 0 else 0)

@@ -137,6 +137,7 @@ func _layout() -> void:
 				elif ch is Panel:
 					ch.position = Vector2(roundf(safe.position.x + (safe.size.x - ch.size.x) * 0.5),
 						roundf(safe.position.y + (safe.size.y - ch.size.y) * 0.5))
+	if stress_vignette != null: stress_vignette.size = vp
 	if flash_rect != null: flash_rect.size = vp
 	if scare_shade != null: scare_shade.size = vp
 	if scare_face != null:
@@ -199,6 +200,11 @@ var subtitle_bg:Panel
 # 1.12 旁白语音：文档面板打开时先排队，收起后再读；narrated_ids 供验收脚本检查。
 var _narrate_queue:Array[String]=[]
 var narrated_ids:Array[String]=[]
+# 1.14：紧张值暗角、章节过场与跨章带走的线索/时间。
+var stress_vignette:TextureRect
+var _transitioning:=false
+var _carry_journal:Array=[]
+var _carry_time:float=-1.0
 var focus_ring:Control
 var prompt_bg:Panel
 var flash_icon:Control
@@ -676,6 +682,25 @@ func _build_hud() -> void:
 	ui_full.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	hud.add_child(ui_full)
 	_full(ui_full)
+	# 1.14：紧张值高时四周泛暗红暗角（低理智的视觉反馈）。
+	stress_vignette=TextureRect.new()
+	stress_vignette.name="StressVignette"
+	stress_vignette.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	stress_vignette.expand_mode=TextureRect.EXPAND_IGNORE_SIZE
+	stress_vignette.stretch_mode=TextureRect.STRETCH_SCALE
+	var sg:=Gradient.new()
+	sg.offsets=PackedFloat32Array([0.0,0.44,0.86,1.0])
+	sg.colors=PackedColorArray([Color(0.18,0.01,0.01,0.0),Color(0.20,0.01,0.01,0.0),Color(0.24,0.01,0.01,0.55),Color(0.10,0.0,0.0,0.95)])
+	var sgt:=GradientTexture2D.new()
+	sgt.gradient=sg
+	sgt.width=256
+	sgt.height=256
+	sgt.fill=GradientTexture2D.FILL_RADIAL
+	sgt.fill_from=Vector2(0.5,0.5)
+	sgt.fill_to=Vector2(1.0,0.5)
+	stress_vignette.texture=sgt
+	stress_vignette.modulate=Color(1,1,1,0)
+	U.put(ui_full,stress_vignette,0,0,vp.x,vp.y)
 	var ui:=Control.new()
 	ui.name="Frame"
 	ui.mouse_filter=Control.MOUSE_FILTER_IGNORE
@@ -777,10 +802,11 @@ func _paper(parent:Control,heading:String,w:int,h:int)->Panel:
 	return p
 
 func _pause()->void:
-	if not in_game or doc_panel.visible or journal_panel.visible:return
+	if not in_game or doc_panel.visible or journal_panel.visible or _transitioning:return
 	_save_now()
 	audio.set_ambient(false)
 	audio.stop_voice()
+	audio.set_heartbeat(0.0)
 	pause_panel.show()
 	prompt_bg.hide();focus_ring.hide()
 	if phone:deck.release_all()
@@ -802,6 +828,7 @@ func _process(delta:float)->void:
 	# 时间仅由游玩时间推进，暂停、阅读和线索板不会消耗夜班时间。
 	if in_game and player!=null and player.input_enabled:
 		watch.tick(delta,world)
+	_tick_state_fx(delta)
 	# 自动保存：游玩中每 2.5s 一次（拿取/阅读时也会立刻存），切后台/暂停时再存一次。
 	if in_game and player!=null and world!=null and world.staged.is_empty() and not pause_panel.visible:
 		_save_accum+=delta
@@ -820,6 +847,17 @@ func _process(delta:float)->void:
 		if pose_timer<=0.0:
 			pose_timer=0.1
 			net.call("send_pose",player.global_position,player.yaw,player.pitch,player.flash_on,player.crouching)
+
+# 1.14：把玩家的手电电量/体力/紧张值同步到 HUD、屏幕暗角与心跳。
+func _tick_state_fx(_delta: float) -> void:
+	if stress_vignette != null:
+		if not in_game or player == null or pause_panel.visible or doc_panel.visible:
+			stress_vignette.modulate.a = 0.0
+		else:
+			var tn: float = player.tension
+			stress_vignette.modulate.a = clampf((tn - 0.22) / 0.78, 0.0, 1.0) * 0.6
+	if in_game and player != null and watch != null and watch.has_method("set_vitals"):
+		watch.set_vitals(player.battery, player.flash_on, player.battery <= 0.25, player.stamina, player.exhausted)
 
 func _log_perf()->void:
 	var n:=perf_frames.size()
@@ -1023,7 +1061,13 @@ func start_game(mode: int, progress:=Callable(), restore:Dictionary={}) -> void:
 	_narrate_queue.clear()
 	narrated_ids.clear()
 	journal_entries.clear()
-	clue_label.text="线索 00"
+	# 1.14：跨章过场把上一章的线索板带进新章节。
+	if not _carry_journal.is_empty():
+		for e in _carry_journal:
+			if e is Dictionary:
+				journal_entries.append({"title":str(e.get("title","")),"text":str(e.get("text",""))})
+		_carry_journal=[]
+	clue_label.text="线索 %02d" % journal_entries.size()
 	player.set_flash(false)
 	player.spawn(world.spawn_pos, world.spawn_yaw)
 	if not restore.is_empty():
@@ -1035,6 +1079,13 @@ func start_game(mode: int, progress:=Callable(), restore:Dictionary={}) -> void:
 		watch.last_state=-1
 		watch.tick(0,world)
 		clue_label.text="线索 %02d"%journal_entries.size()
+	elif _carry_time >= 0.0:
+		# 1.14：过场进入下一章时接着上一章的夜班时钟走。
+		watch.time_of_day=_carry_time
+		watch.last_second=-1
+		watch.last_state=-1
+		_carry_time=-1.0
+		watch.tick(0,world)
 	_update_journal()
 	player.input_enabled = true
 	in_game = true
@@ -1058,6 +1109,9 @@ func back_to_menu() -> void:
 	audio.stop_voice()
 	if lobby_panel!=null:lobby_panel.hide()
 	current_session+=1
+	_transitioning=false
+	_carry_journal=[]
+	_carry_time=-1.0
 	pause_panel.hide()
 	if world!=null:
 		world.process_mode=Node.PROCESS_MODE_DISABLED
@@ -1168,6 +1222,7 @@ func _on_doc(title: String, text: String) -> void:
 		_update_journal()
 		return
 	watch.tick(0,world)
+	audio.set_heartbeat(0.0)
 	prompt_bg.hide();focus_ring.hide()
 	doc_title.text = title
 	doc_body.text = text
@@ -1191,7 +1246,8 @@ func _close_doc() -> void:
 	_drain_narrate()
 
 func _open_journal() -> void:
-	if pause_panel.visible or doc_panel.visible or not world.staged.is_empty():return
+	if pause_panel.visible or doc_panel.visible or _transitioning or not world.staged.is_empty():return
+	audio.set_heartbeat(0.0)
 	prompt_bg.hide();focus_ring.hide()
 	journal_panel.visible = true
 	journal_panel.get_node("Panel/Scroll").scroll_vertical=0
@@ -1242,6 +1298,7 @@ func _on_scare(msg: String) -> void:
 	if net_remote_event or remote_sender:
 		if msg!="":_show_subtitle(msg)
 		return
+	if player != null:player.add_tension(0.30)
 	var tw := create_tween()
 	tw.tween_property(flash_rect, "color:a", 0.75, 0.05)
 	tw.tween_property(flash_rect, "color:a", 0.0, 0.22)
@@ -1288,14 +1345,48 @@ func _face_hide() -> void:
 	scare_shade.color.a = 0.0
 
 func _on_clear() -> void:
-	_show_subtitle("后廊铁门已开 · 序章完成" if chapter == 0 else "住院楼铁门已开 · 第一章完成")
+	if _transitioning:
+		return
+	if chapter == 0:
+		# 1.14：序章通关不再停在结算页，自动过加载页进入第一章 · 住院楼（不用重开游戏）。
+		_transitioning = true
+		_show_subtitle("后廊铁门已开 · 前往住院楼")
+		if player != null:
+			player.input_enabled = false
+			player.release_mouse()
+		if phone and deck != null:
+			deck.release_all()
+		audio.set_heartbeat(0.0)
+		var session:=current_session
+		await get_tree().create_timer(1.0).timeout
+		if session!=current_session or not in_game:
+			_transitioning=false
+			return
+		if pause_panel.visible:_resume()
+		if journal_panel.visible:_close_journal()
+		if doc_panel.visible:_close_doc()
+		if player != null:
+			player.input_enabled=false
+			player.release_mouse()
+		_show_subtitle("白灯笼往住院楼飘去……", 1.5)
+		_carry_journal=journal_entries.duplicate(true)
+		_carry_time=watch.time_of_day
+		await get_tree().create_timer(1.4).timeout
+		if session!=current_session or not in_game:
+			_transitioning=false
+			return
+		audio.stop_voice()
+		await _enter_with_loading(1)
+		_transitioning=false
+		return
+	_show_subtitle("后廊铁门已开 · 第一章完成" if chapter == 1 else "铁门已开 · 本章完成")
 	var session:=current_session
 	await get_tree().create_timer(1.2).timeout
 	if session!=current_session or not in_game:return
 	if pause_panel.visible:_resume()
 	journal_panel.hide()
-	doc_title.text = "序章完成" if chapter == 0 else "第一章完成"
-	doc_body.text = ("你找齐了线索，打开了后廊铁门。\n\n白灯笼还在往前飘，下一栋楼的故事将在后续章节展开。\n\n本次收集线索 " + str(journal_entries.size()) + " 条。") if chapter == 0 else ("307 病房的值班钥匙打开了后廊铁门。\n\n连廊尽头是旧楼，白灯笼还亮着。\n\n本次收集线索 " + str(journal_entries.size()) + " 条。")
+	doc_title.text = "第一章完成" if chapter == 1 else "本章完成"
+	doc_body.text = "307 病房的值班钥匙打开了后廊铁门。\n\n连廊尽头是旧楼，白灯笼还亮着。下一章「医技楼」正在制作中。\n\n本次收集线索 " + str(journal_entries.size()) + " 条。"
 	doc_panel.visible = true
 	player.input_enabled = false
 	player.release_mouse()
@@ -1379,7 +1470,7 @@ func _update_journal()->void:
 		list.add_child(rule)
 
 func _unhandled_input(event:InputEvent)->void:
-	if loading_busy:return
+	if loading_busy or _transitioning:return
 	if event.is_action_pressed("ui_cancel"):
 		if not in_game:
 			settings_panel.hide()

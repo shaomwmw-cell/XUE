@@ -60,6 +60,11 @@ var legs: Node3D
 var spill: OmniLight3D
 var leg_l: Node3D
 var leg_r: Node3D
+# 1.14：夜班状态——手电电量、体力、紧张值（夜班心电）。
+var battery:=1.0
+var stamina:=1.0
+var exhausted:=false
+var tension:=0.0
 
 func _ready() -> void:
 	camera.rotation_order = EulerOrder.EULER_ORDER_YXZ
@@ -251,7 +256,17 @@ func spawn(pos: Vector3, look_yaw: float) -> void:
 	bob_phase = 0.0
 	camera.rotation = Vector3(pitch, yaw, 0)
 	step_timer = 0.0
+	# 1.14：每次出生/切章回到满电、满体力、平静。
+	battery=1.0
+	stamina=1.0
+	exhausted=false
+	tension=0.0
+	if audio!=null:audio.set_heartbeat(0.0)
 	call_deferred("mouse_capture")
+
+# 1.14：受惊/被追时由 main 直接加紧张值（0~1）。
+func add_tension(v: float) -> void:
+	tension = clampf(tension + v, 0.0, 1.0)
 
 func mouse_capture() -> void:
 	if not phone:
@@ -415,7 +430,18 @@ func _physics_process(delta: float) -> void:
 	if vel_smooth.length() < 0.01:
 		vel_smooth = Vector2.ZERO
 
-	var sprinting := joy_run or Input.is_key_pressed(KEY_SHIFT)
+	var wants_sprint := joy_run or Input.is_key_pressed(KEY_SHIFT)
+	# 1.14 体力：奔跑消耗、停下/走路恢复；耗尽后要回到 32% 才能再冲。
+	var sprinting := wants_sprint and not exhausted
+	if sprinting and not crouching and vel_smooth.length() > 0.05:
+		stamina = maxf(0.0, stamina - delta / (6.5 if not phone else 8.5))
+		if stamina <= 0.0:
+			exhausted = true
+			sprinting = false
+	else:
+		stamina = minf(1.0, stamina + delta / (11.0 if exhausted else 14.0))
+		if exhausted and stamina >= 0.32:
+			exhausted = false
 	var base := CROUCH_SPEED if crouching else (SPRINT_SPEED if sprinting else WALK_SPEED)
 	var speed: float = base * float(VS.SPEED_SCALE[VS.speed])
 	var moving := vel_smooth.length() > 0.05
@@ -442,14 +468,18 @@ func _physics_process(delta: float) -> void:
 		view_roll = lerpf(view_roll, 0.0, clampf(delta * 6.0, 0, 1))
 
 	_jump_tick(delta)
+	_tick_vitals(delta)
 	# 呼吸 + 步伐起伏
 	var breathe := sin(float(Time.get_ticks_msec()) * 0.0016) * 0.008
 	var settle:=sin(PI*landing)*0.034
 	var bob_y := 0.0 if airborne else sin(bob_phase)*bob_amp-settle
 	var bob_x := cos(bob_phase * 0.5) * bob_amp * 0.55
 	var eye := CROUCH_Y if crouching else EYE_Y
-	camera.position = Vector3(bob_x, eye + breathe + bob_y, 0)
-	camera.rotation = Vector3(pitch, yaw, view_roll)
+	# 1.14：紧张值高了镜头会轻微发虚/晃动，像夜班熬到心慌。
+	var sway := tension * tension
+	var tt := float(Time.get_ticks_msec()) * 0.001
+	camera.position = Vector3(bob_x + sin(tt * 1.7) * 0.012 * sway, eye + breathe + bob_y + sin(tt * 2.3) * 0.006 * sway, 0)
+	camera.rotation = Vector3(pitch + sin(tt * 2.1) * 0.006 * sway, yaw, view_roll + sin(tt * 1.3) * 0.011 * sway)
 
 	# 手臂与腿摆动
 	var sw := clampf(sin(bob_phase) * bob_amp * 2.6,-0.068,0.068)
@@ -486,12 +516,59 @@ func _physics_process(delta: float) -> void:
 			if world.is_blocked(probe.x,probe.z) or probe.y <= 0 or probe.y >= 3.5:
 				distance = i * 0.1
 				break
-		torch.light_energy = clampf(1.9 + 0.42 * distance * distance, 2.6, 4.6)
+		var energy := clampf(1.9 + 0.42 * distance * distance, 2.6, 4.6)
+		# 1.14 低电量（<25%）：光斑抽搐变暗，提醒关灯回充。
+		if battery < 0.25:
+			var tb := float(Time.get_ticks_msec()) * 0.001
+			var fl := 0.55 + 0.45 * sin(tb * 43.0 + sin(tb * 7.1) * 2.0)
+			if sin(tb * 1.9) > 0.86:
+				fl *= 0.25
+			fl = clampf(fl, 0.0, 1.0)
+			energy *= 0.42 + 0.58 * fl
+			if spill != null:
+				spill.light_energy = 0.36 * (0.4 + 0.6 * fl)
+		elif spill != null:
+			spill.light_energy = 0.36
+		torch.light_energy = energy
 	var hint: String = "" if airborne else world.get_prompt(global_position, look,camera.position.y)
 	if world.signal_prompt != null:
 		world.signal_prompt.call(hint)
 
+# 1.14：电量、体力、紧张值的统一推进（每物理帧）。
+func _tick_vitals(delta: float) -> void:
+	# 手电电量：开着耗电（约 170~200 秒用完），关着靠手摇缓慢回充。
+	if flash_on:
+		battery = maxf(0.0, battery - delta / (170.0 if not phone else 200.0))
+		if battery <= 0.0:
+			set_flash(false)
+	else:
+		battery = minf(1.0, battery + delta / 420.0)
+	# 紧张值：暗处上升，亮灯处恢复，只开手电恢复得慢；靠近远处人影加快。
+	var lit := false
+	if world != null and world.has_method("is_lit"):
+		lit = world.is_lit(global_position)
+	if lit:
+		tension = maxf(0.0, tension - delta * 0.12)
+	elif flash_on:
+		tension = maxf(0.0, tension - delta * 0.045)
+	else:
+		tension = minf(1.0, tension + delta * 0.06)
+	if world != null:
+		var h = world.get("horror")
+		if h != null:
+			for wrec in h.watchers:
+				var wn = wrec["node"]
+				if wn != null and is_instance_valid(wn):
+					var dd: float = wn.global_position.distance_to(global_position)
+					if dd < 9.0:
+						tension = minf(1.0, tension + delta * 0.22 * (1.0 - dd / 9.0))
+	if audio != null:
+		audio.set_heartbeat(tension)
+
 func set_flash(on: bool) -> void:
+	# 电量耗尽后要回到 12% 以上才能再开手电。
+	if on and battery <= 0.12:
+		on = false
 	if flash_on!=on and audio and input_enabled:
 		kick=1.0
 		press_elapsed=0.0

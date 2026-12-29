@@ -41,6 +41,7 @@ class AccessStub:
 var building_name := "住院楼"
 var access := AccessStub.new()
 var horror = preload("res://scripts/horror_fx.gd").new()
+var anomalies = preload("res://scripts/anomaly_fx.gd").new()
 var phone := preload("res://scripts/touch_deck.gd").wanted()
 var audio: AudioGen
 var staged:Dictionary={}
@@ -79,6 +80,17 @@ const UNLOCK := {
 	"ward_key": ["f:nurse_log"],
 	"duty_key": ["d:w307"],
 }
+# 1.14 查房异常：随线索进度悄悄出现的“不对劲”，走近对准可上报。
+const ANOM_DEFS := [
+	{"id": "b1_shoes", "kind": "shoes", "pos": Vector3(-17.4, 0.0, 0.55), "yaw": 0.35, "focus_y": 0.15,
+	 "name": "走廊的黑布鞋", "note": "走廊西段多了一双黑布鞋，正对着 301 病房的门。"},
+	{"id": "b2_candles", "kind": "candles", "pos": Vector3(1.6, 0.0, 0.5), "yaw": 0.2, "focus_y": 0.2,
+	 "name": "走廊的蜡烛", "note": "走廊中段地上立着三支白蜡烛，蜡油还是热的。"},
+	{"id": "b3_bowl", "kind": "bowl", "pos": Vector3(-4.9, 0.0, 0.6), "yaw": 0.0, "focus_y": 0.15,
+	 "name": "302 门前的香碗", "note": "302 病房门口摆着一只白瓷碗，碗里三炷香烧了一半。"},
+	{"id": "b4_cloth", "kind": "cloth", "pos": Vector3(8.9, 0.0, 0.4), "yaw": 0.0, "focus_y": 1.75,
+	 "name": "走廊的白布", "note": "走廊东段顶上垂下几条白布，把去路挡了一半。"},
+]
 var _fx_done:Dictionary={}
 var _event_timers:Array=[]
 var _intro_pending:=true
@@ -286,6 +298,7 @@ func _build(progress := Callable()) -> void:
 	_build_items(room)
 	_apply_story_setup()
 	horror.setup(room, audio)
+	anomalies.setup(self, room, audio, ANOM_DEFS)
 	if progress.is_valid(): await progress.call(80, "接通夜间照明")
 	_build_night_guides(room)
 	_build_indicators(room)
@@ -536,16 +549,54 @@ func _after_progress(id: String) -> void:
 		"nurse_log":
 			_narrate("c1_nurse_log")
 			_queue_fx("tray_drop", 1.3, _fx_tray_drop)
+			_queue_fx("anom_nurse", 3.2, _spawn_anomaly)
 		"ward_key":
 			_narrate("c1_ward_key")
+			_queue_fx("anom_key", 2.0, _spawn_anomaly)
 		"w307":
 			_narrate("c1_ward_open")
 			_queue_fx("ward_room", 1.4, _fx_ward_room)
+			_queue_fx("anom_307", 3.0, _spawn_anomaly)
 		"duty_key":
 			_narrate("c1_duty_key")
 			_queue_fx("duty_burst", 1.2, _fx_duty_burst)
+			_queue_fx("anom_duty", 2.8, _spawn_anomaly)
 		"gate":
 			_narrate("c1_gate_open")
+
+
+# 1.14：查房异常——按时把下一处“不对劲”摆出来（不弹提示、不出声，靠玩家自己发现）。
+func _spawn_anomaly() -> void:
+	if anomalies == null:
+		return
+	anomalies.activate_next()
+
+func _report_anomaly(id: String) -> void:
+	var info: Dictionary = anomalies.report(id)
+	if info.is_empty():
+		return
+	archives += 1
+	flags["anom_" + id] = true
+	var p: Vector3 = info["pos"]
+	audio.at("bell", p, 0.55, 900)
+	horror_flicker(p + Vector3(0, 2.0, 0), 1.0, false)
+	if signal_observe != null:
+		signal_observe.call(str(info["note"]))
+
+# 1.14：某处是否被顶灯照亮（供玩家紧张值判定）。
+func is_lit(pos: Vector3) -> bool:
+	if not lights_on:
+		return false
+	for l in room_lamps:
+		var watts: float = float(l.get_meta("watts", 0.0))
+		if watts <= 0.0 or bool(l.get_meta("broken", false)):
+			continue
+		var r: float = 5.0 + watts * 3.5
+		var dx: float = l.global_position.x - pos.x
+		var dz: float = l.global_position.z - pos.z
+		if dx * dx + dz * dz <= r * r:
+			return true
+	return false
 
 func _find_item(id: String) -> Dictionary:
 	for it in interactables:
@@ -586,6 +637,8 @@ func skip_intro() -> void:
 
 func _tick_12(delta: float, camera: Camera3D) -> void:
 	var t := float(Time.get_ticks_msec()) * 0.001
+	if anomalies != null:
+		anomalies.tick(delta)
 	for i in range(_event_timers.size() - 1, -1, -1):
 		var ev: Dictionary = _event_timers[i]
 		ev.t -= delta
@@ -892,13 +945,22 @@ func _focus(pos: Vector3, look: Vector3, eye_height: float) -> Dictionary:
 
 func get_prompt(pos: Vector3, look: Vector3, eye_height := 1.66) -> String:
 	var best := _focus(pos, look, eye_height)
-	if best.is_empty(): return ""
+	if best.is_empty():
+		var a: Dictionary = anomalies.check(pos, look, eye_height)
+		if not a.is_empty():
+			aim_point = a["pos"]
+			return str(a["hint"])
+		return ""
 	aim_point = best.ref.pos
 	return best.hint
 
 func interact(player_pos: Vector3, look_dir: Vector3, eye_height := 1.66) -> void:
 	var best := _focus(player_pos, look_dir, eye_height)
-	if best.is_empty(): return
+	if best.is_empty():
+		var a: Dictionary = anomalies.check(player_pos, look_dir, eye_height)
+		if not a.is_empty():
+			_report_anomaly(str(a["id"]))
+		return
 	if best.type == "switch":
 		lights_on = not lights_on
 		for l in room_lamps: _power(l, 1.0)
@@ -986,7 +1048,8 @@ func export_state()->Dictionary:
 		"doors_open":doors_open,
 		"taken":taken,
 		"lights_on":lights_on,
-		"fx_done":_fx_done.keys()
+		"fx_done":_fx_done.keys(),
+		"anomalies":anomalies.export_state()
 	}
 
 func import_state(d:Dictionary)->void:
@@ -1028,6 +1091,8 @@ func import_state(d:Dictionary)->void:
 	var fxd=d.get("fx_done",[])
 	if fxd is Array:
 		for v in fxd:_fx_done[str(v)]=true
+	if anomalies != null:
+		anomalies.import_state(d.get("anomalies", {}))
 	_intro_pending=false
 	_reset_lamp_fx()
 	for sw in switches:
@@ -1066,6 +1131,8 @@ func reset_game() -> void:
 	_intro_timer = 0.0
 	if horror != null:
 		horror.clear()
+	if anomalies != null:
+		anomalies.reset()
 	if _guide != null:
 		_guide.visible = false
 	_refresh_gates()
@@ -1109,6 +1176,7 @@ func _dynamic_roots(room:Node3D)->Array:
 		if sw.get("node",null)!=null:ex.append(sw.node)
 	if scare_entity!=null:ex.append(scare_entity)
 	if horror.root!=null:ex.append(horror.root)
+	if anomalies.root!=null:ex.append(anomalies.root)
 	return ex
 
 func _phone_lod(room: Node3D, progress:=Callable()) -> void:

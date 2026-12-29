@@ -31,6 +31,9 @@ var extras:Dictionary={}
 var voice_player:AudioStreamPlayer
 var voice_cache:Dictionary={}
 var current_voice:String=""
+# 1.14：夜班心电（紧张值）循环心跳，独立 2D 播放器，音量/速率随紧张度走。
+var heart_player:AudioStreamPlayer
+var heart_level:float=0.0
 
 func _ready()->void:
 	rng.randomize()
@@ -86,6 +89,10 @@ func _ready()->void:
 	voice_player=AudioStreamPlayer.new()
 	voice_player.bus=FOLEY_BUS
 	add_child(voice_player)
+	heart_player=AudioStreamPlayer.new()
+	if ResourceLoader.exists("res://assets/foley/extra_heartbeat.res"):
+		heart_player.stream=load("res://assets/foley/extra_heartbeat.res")
+	add_child(heart_player)
 
 func _play(id:String,volume:float=1.0,cooldown:int=160,pitch_var:=0.04)->void:
 	if not enabled or gain<=0:return
@@ -143,6 +150,8 @@ func stop_actions()->void:
 	if screamer!=null:screamer.stop()
 	if amb_voice!=null:amb_voice.stop()
 	if voice_player!=null:voice_player.stop()
+	if heart_player!=null:heart_player.stop()
+	heart_level=0.0
 	current_voice=""
 	last_play.clear()
 
@@ -185,6 +194,7 @@ func set_gain(value:float)->void:
 		for v in voices:
 			if v.playing:v.volume_db=linear_to_db(gain*float(v.get_meta("volume",1.0)))
 		if voice_player!=null and voice_player.playing:voice_player.volume_db=linear_to_db(gain*0.96)
+		if heart_player!=null and heart_player.playing:heart_player.volume_db=linear_to_db(gain*(0.10+0.52*heart_level))
 	set_ambient(ambient_on_setting)
 
 func scream()->void:
@@ -221,6 +231,17 @@ func play_voice(id:String)->void:
 func stop_voice()->void:
 	if voice_player!=null:voice_player.stop()
 	current_voice=""
+
+# 1.14 心跳：level 0~1；<=0.02 停播，否则按紧张度调音量与速率（越紧张越快越响）。
+func set_heartbeat(level:float)->void:
+	heart_level=clampf(level,0.0,1.0)
+	if heart_player==null or heart_player.stream==null:return
+	if not enabled or gain<=0 or heart_level<=0.02:
+		if heart_player.playing:heart_player.stop()
+		return
+	heart_player.volume_db=linear_to_db(gain*(0.10+0.52*heart_level))
+	heart_player.pitch_scale=0.86+0.32*heart_level
+	if not heart_player.playing:heart_player.play()
 
 func is_enabled()->bool:return enabled
 func set_enabled(v:bool)->void:
