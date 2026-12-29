@@ -14,7 +14,7 @@
 | 路径 | 说明 |
 |---|---|
 | `GodotProject/` | 主工程：`project.godot`、脚本（`scripts/`）、场景（`scenes/`）与运行资源（`assets/`） |
-| `Android/待上传/1.20/NightWard-1.20.apk` | 最新内测包（versionCode 23，90.4MB）：EmotiVoice 情绪旁白重配、新增 20 处惊吓（4 处贴脸 + 白影/关门/哼唱/音乐盒/身后脚步等）、lostwave 21 条恐怖音效与配乐、固定第一人称、26 位人物可选 |
+| [Android/待上传/1.21/NightWard-1.21.apk](Android/待上传/1.21/NightWard-1.21.apk) | 最新内测包（versionCode 24，ARM64，89.0 MiB），改进联机角色朝向、动作与外观，加入同步惊吓、主菜单优化和两条调查支线 |
 | `设计文档/` | 游戏设计文档、优化清单、联机方案、安装页文案 |
 | `tools/droid/` | 出包脚本 `stage.py`、`share_export/build_release.py`、手机工程入口场景与脚本 |
 | `tools/net/relay/` | 异地联机中转服务 `server.js`（零依赖 Node，WebSocket 房间 + 健康检查）与协议自测 `selftest.js` |
@@ -47,6 +47,7 @@
 
 ## 最新内测包
 
+- [回魂夜 1.21](Android/待上传/1.21/NightWard-1.21.apk) 使用独立测试签名和包名 `com.nightward.huihunye.share.cloud`，可与 1.20 同时安装，两个版本各自保存进度。联机时请全员使用 1.21。
 - 蒲公英安装页：https://www.pgyer.com/ybblfxb-android
 - 1.14 安装链接：https://www.pgyer.com/cc737fa05f1207c60b100be84ef3f99c
 - 1.17 内测包：`Android/待上传/1.17/NightWard-1.17.apk`（蒲公英待上传）
