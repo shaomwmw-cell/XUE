@@ -12,7 +12,7 @@ for folder in folders:
   if not p.is_file():continue
   rel=p.relative_to(src)
   if any(q in rel.as_posix() for q in ('/Plaster007/','/ai/white_lantern','/ai/hy_lobby','/night_grip.res')):continue
-  if p.suffix not in ['.import','.gd','.tscn','.gdshader','.res','.jpg','.png','.hdr','.ttf','.glb','.gltf','.bin']:continue
+  if p.suffix not in ['.import','.gd','.tscn','.gdshader','.res','.jpg','.png','.hdr','.ttf','.glb','.gltf','.bin','.fbx']:continue
   q=work/rel
   q.parent.mkdir(exist_ok=True,parents=True)
   if p.name.endswith(('.jpg.import','.hdr.import')):

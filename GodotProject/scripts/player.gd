@@ -60,6 +60,19 @@ var legs: Node3D
 var spill: OmniLight3D
 var leg_l: Node3D
 var leg_r: Node3D
+# 1.18：人物外观（花名册）/ 第三人称 / 第一人称手电姿态与步态。
+signal view_mode_changed(third: bool)
+var proc_body: Node3D
+var self_actor: CharacterActor = null
+var char_id := "default"
+var third_person := false
+var tp_dist := 0.0
+var eye_h := EYE_Y
+var step_dip := 0.0
+var _last_step := 0
+var sprint_blend := 0.0
+var move01 := 0.0
+var _land_hit := 0.0
 # 1.14：夜班状态——手电电量、体力、紧张值（夜班心电）。
 var battery:=1.0
 var stamina:=1.0
@@ -176,6 +189,9 @@ func _build_body() -> void:
 	# 腿跟随身体朝向而非相机俯仰，脚底固定在地面上。
 	legs = Node3D.new()
 	add_child(legs)
+	proc_body = Node3D.new()
+	proc_body.name = "ProceduralBody"
+	legs.add_child(proc_body)
 	var pants := B.m("pants",Color("40545a"))
 	# 相机向下时只看见外套的前襟，布片上端收向身后，不用封口圆筒。
 	var coat_mesh:=SurfaceTool.new()
@@ -196,16 +212,16 @@ func _build_body() -> void:
 	var front:=MeshInstance3D.new()
 	front.mesh=coat_mesh.commit()
 	front.material_override=cloth
-	legs.add_child(front)
+	proc_body.add_child(front)
 	for i in 4:
 		var t:=0.13+i*0.19
-		B.cyl(legs,0.012,0.006,Vector3(0.014,0.857+t*0.615,-0.078+0.205*t),seam,18,axis)
-	B.tube(legs,0.002,Vector3(0,0.857,-0.076),Vector3(0,1.472,0.129),seam)
-	B.light(legs,Vector3(0,0.96,-0.29),Color("bdd6dc"),0.047,0.69)
+		B.cyl(proc_body,0.012,0.006,Vector3(0.014,0.857+t*0.615,-0.078+0.205*t),seam,18,axis)
+	B.tube(proc_body,0.002,Vector3(0,0.857,-0.076),Vector3(0,1.472,0.129),seam)
+	B.light(proc_body,Vector3(0,0.96,-0.29),Color("bdd6dc"),0.047,0.69)
 	var shoe := B.m("shoe",Color("201f1c"))
 	for side in [-1,1]:
 		var leg := Node3D.new()
-		legs.add_child(leg)
+		proc_body.add_child(leg)
 		leg.position.x = side*0.11
 		if side == -1: leg_l = leg
 		else: leg_r = leg
@@ -235,6 +251,50 @@ func world_flashlight() -> SpotLight3D:
 func setup(w: Node3D, a: AudioGen) -> void:
 	world = w
 	audio = a
+	set_character(CharacterRoster.current_id())
+	third_person = CharacterRoster.third_person()
+	_apply_view_mode(false)
+
+## 切换外观：专属模型始终保留（第三人称/联机展示）；带头骨的模型第一人称低头可见身体，
+## 无头骨（静态网格）的第一人称仍用原生白大褂+裤腿，避免露出无法隐藏的头部。
+func set_character(id: String) -> void:
+	char_id = id
+	if self_actor != null and is_instance_valid(self_actor):
+		self_actor.queue_free()
+	self_actor = null
+	var e := CharacterRoster.find(id)
+	if not e.is_empty() and str(e.get("file", "")) != "":
+		var a := CharacterActor.new()
+		a.name = "SelfBody"
+		legs.add_child(a)
+		if a.setup(id, {"fp": true}):
+			self_actor = a
+			a.set_motion(false)
+		else:
+			a.queue_free()
+	_apply_view_mode(false)
+
+func set_third_person(on: bool) -> void:
+	if third_person == on:
+		return
+	third_person = on
+	_apply_view_mode(true)
+	view_mode_changed.emit(on)
+
+func toggle_third_person() -> void:
+	set_third_person(not third_person)
+
+func _has_fp_body() -> bool:
+	return self_actor != null and is_instance_valid(self_actor) and self_actor.has_head_bone()
+
+func _apply_view_mode(_immediate: bool) -> void:
+	if self_actor != null and is_instance_valid(self_actor):
+		# 联机/第三人称下身体有影子；第一人称看自己身体不要投影，避免糊住地面。
+		self_actor.set_head_hidden(not third_person)
+		self_actor.set_shadows(third_person)
+		self_actor.visible = third_person or self_actor.has_head_bone()
+	if proc_body != null:
+		proc_body.visible = not third_person and not _has_fp_body()
 
 func spawn(pos: Vector3, look_yaw: float) -> void:
 	global_position = Vector3(pos.x, 0, pos.z)
@@ -256,6 +316,12 @@ func spawn(pos: Vector3, look_yaw: float) -> void:
 	bob_phase = 0.0
 	camera.rotation = Vector3(pitch, yaw, 0)
 	step_timer = 0.0
+	eye_h = EYE_Y
+	step_dip = 0.0
+	_last_step = 0
+	sprint_blend = 0.0
+	move01 = 0.0
+	camera.fov = VS.fov
 	# 1.14：每次出生/切章回到满电、满体力、平静。
 	battery=1.0
 	stamina=1.0
@@ -307,6 +373,10 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventKey and event.keycode == KEY_TAB and not event.echo:
 		if event.pressed: release_mouse()
 		else: mouse_capture()
+		get_viewport().set_input_as_handled()
+		return
+	if event is InputEventKey and event.keycode == KEY_V and not event.echo and event.pressed:
+		toggle_third_person()
 		get_viewport().set_input_as_handled()
 		return
 	# 鼠标移动直接转视角（捕获模式下）
@@ -445,6 +515,9 @@ func _physics_process(delta: float) -> void:
 	var base := CROUCH_SPEED if crouching else (SPRINT_SPEED if sprinting else WALK_SPEED)
 	var speed: float = base * float(VS.SPEED_SCALE[VS.speed])
 	var moving := vel_smooth.length() > 0.05
+	move01 = lerpf(move01, (1.0 if sprinting else (0.34 if crouching else 0.6)) if moving else 0.0, clampf(delta * 8.0, 0.0, 1.0))
+	sprint_blend = lerpf(sprint_blend, 1.0 if (sprinting and moving and not crouching) else 0.0, clampf(delta * 6.0, 0.0, 1.0))
+	step_dip = move_toward(step_dip, 0.0, delta * 5.5)
 	if moving:
 		var sin_y := sin(yaw)
 		var cos_y := cos(yaw)
@@ -454,35 +527,66 @@ func _physics_process(delta: float) -> void:
 		var before:=global_position
 		_move_axis(mx, true)
 		_move_axis(mz, false)
-		bob_phase += delta * (8.0 if sprinting else (4.4 if crouching else 6.2))
-		bob_amp = lerpf(bob_amp, 0.024, clampf(delta * 8.0, 0, 1))
+		# 1.18：步频与镜头起伏 / 脚步声共用同一相位；sin 到 ±1（腿迈到最远）即落脚。
+		var stride_rate := 8.6 if sprinting else (4.9 if crouching else 6.05)
+		if vel_smooth.y < -0.2: stride_rate *= 0.82
+		bob_phase += delta * stride_rate
+		bob_amp = lerpf(bob_amp, 0.027 if sprinting else (0.017 if crouching else 0.023), clampf(delta * 8.0, 0, 1))
 		view_roll = lerpf(view_roll, -vel_smooth.x * 0.014, clampf(delta * 6.0, 0, 1))
 		if not airborne and global_position.distance_squared_to(before)>0.000001:
-			step_timer+=delta
-			var step_interval := 0.68 if crouching else (0.44 if sprinting else 0.58)
-			if step_timer>step_interval:
-				step_timer=0.0
+			var step_index := int(floor((bob_phase - PI * 0.5) / PI))
+			if step_index != _last_step:
+				_last_step = step_index
+				step_dip = 1.0
 				if audio!=null:audio.step(sprinting,crouching,_tile_floor())
 	else:
 		bob_amp = lerpf(bob_amp, 0.0, clampf(delta * 6.0, 0, 1))
 		view_roll = lerpf(view_roll, 0.0, clampf(delta * 6.0, 0, 1))
+		_last_step = int(floor((bob_phase - PI * 0.5) / PI))
 
 	_jump_tick(delta)
 	_tick_vitals(delta)
 	# 呼吸 + 步伐起伏
-	var breathe := sin(float(Time.get_ticks_msec()) * 0.0016) * 0.008
-	var settle:=sin(PI*landing)*0.034
-	var bob_y := 0.0 if airborne else sin(bob_phase)*bob_amp-settle
-	var bob_x := cos(bob_phase * 0.5) * bob_amp * 0.55
-	var eye := CROUCH_Y if crouching else EYE_Y
+	var now := float(Time.get_ticks_msec()) * 0.001
+	var breathe := sin(now * 1.6) * 0.008
+	var land_bounce := sin(PI * clampf(landing, 0.0, 1.0))
+	var bob_y := 0.0 if airborne else (-0.5 * cos(bob_phase * 2.0)) * bob_amp - step_dip * 0.004
+	var bob_x := sin(bob_phase) * bob_amp * 0.85
+	# 蹲起平滑过渡（原来是一帧切换，镜头会“跳”一下）。
+	eye_h = lerpf(eye_h, CROUCH_Y if crouching else EYE_Y, 1.0 - exp(-11.0 * delta))
 	# 1.14：紧张值高了镜头会轻微发虚/晃动，像夜班熬到心慌。
 	var sway := tension * tension
-	var tt := float(Time.get_ticks_msec()) * 0.001
-	camera.position = Vector3(bob_x + sin(tt * 1.7) * 0.012 * sway, eye + breathe + bob_y + sin(tt * 2.3) * 0.006 * sway, 0)
-	camera.rotation = Vector3(pitch + sin(tt * 2.1) * 0.006 * sway, yaw, view_roll + sin(tt * 1.3) * 0.011 * sway)
+	# 1.18：奔跑时视野轻微拉伸；第三人称切到越肩机位。
+	camera.fov = lerpf(camera.fov, VS.fov + 3.4 * sprint_blend, 1.0 - exp(-6.0 * delta))
+	if third_person:
+		var tp_pitch := clampf(pitch, -1.05, 0.72)
+		var back := Vector3(sin(yaw), 0.0, cos(yaw)) * cos(tp_pitch) + Vector3.UP * (-sin(tp_pitch))
+		var side := Vector3(cos(yaw), 0.0, -sin(yaw)) * 0.36
+		# 越肩机位：枢轴抬到人物头顶附近，避免高个子/矮个子时脑袋堵住准星。
+		var tp_h := 1.72
+		if self_actor != null and is_instance_valid(self_actor) and not self_actor.entry.is_empty():
+			tp_h = float(self_actor.entry.get("h", 1.72))
+		var pivot := Vector3(0, maxf(eye_h + 0.02, tp_h * 0.94 + 0.10), 0)
+		var dist := 0.6
+		for k in range(13, 2, -1):
+			var d := float(k) * 0.2
+			var probe := global_position + pivot + back * d + side
+			if not world.is_blocked(probe.x, probe.z, probe.y) and probe.y > 0.25:
+				dist = d
+				break
+		camera.position = pivot + back * dist + side
+		camera.rotation = Vector3(pitch, yaw, view_roll * 0.35)
+		tp_dist = dist
+		# 贴墙被挤到脸前时隐藏身体，避免整块后脑糊住镜头。
+		if self_actor != null and is_instance_valid(self_actor):
+			self_actor.visible = dist > 0.82
+	else:
+		tp_dist = 0.0
+		camera.position = Vector3(bob_x + sin(now * 1.7) * 0.012 * sway, eye_h + breathe + bob_y + sin(now * 2.3) * 0.006 * sway, 0)
+		camera.rotation = Vector3(pitch + sin(now * 2.1) * 0.006 * sway, yaw, view_roll + sin(now * 1.3) * 0.011 * sway)
 
-	# 手臂与腿摆动
-	var sw := clampf(sin(bob_phase) * bob_amp * 2.6,-0.068,0.068)
+	# 手臂与腿摆动：手电随视角俯仰下压（带一点延迟），行走时与镜头反相轻摆。
+	var sw := clampf(sin(bob_phase) * bob_amp * 2.9, -0.075, 0.075)
 	arm_lag=arm_lag.lerp(Vector2.ZERO,1.0-exp(-delta*9.4))
 	kick=move_toward(kick,0,delta*5.7)
 	var dip:=sin(kick*PI)
@@ -495,16 +599,25 @@ func _physics_process(delta: float) -> void:
 		suede.set_shader_parameter("press",press)
 		switch_cap.position.y=(0.043 if flash_on else 0.047)-press*0.002
 	var resting:=-0.076 if not world.staged.is_empty() else 0.0
-	arm_r.rotation.x=-sw*0.35+arm_lag.y-0.044*dip-0.075*reach
-	arm_r.rotation.y=0.33+arm_lag.x
-	arm_r.rotation.z=lerp_angle(arm_r.rotation.z,arm_lag.x-0.059*vel_smooth.x,1-exp(-8*delta))
-	arm_r.position.x=0.302+bob_x*0.49-arm_lag.x*0.21
-	arm_r.position.y=lerpf(arm_r.position.y,-0.242-0.003*lift_speed+bob_y*0.36+breathe*0.39-0.009*dip+resting+0.028*reach,1-exp(-13*delta))
+	var vp_pitch := clampf(pitch, -1.1, 0.75)
+	# 机位：机身略向内收（0.33→0.26），低头时手电跟着视角下压 72%，转视角有惯性滞后。
+	arm_r.rotation.x = -sw * 0.42 + arm_lag.y * 0.85 + vp_pitch * 0.72 - 0.050 * dip - 0.085 * reach - 0.035 * sprint_blend + 0.018 * land_bounce
+	arm_r.rotation.y = lerp_angle(arm_r.rotation.y, 0.26 + arm_lag.x * 0.9 + 0.03 * sin(bob_phase) * clampf(bob_amp * 40.0, 0.0, 1.0), 1.0 - exp(-14.0 * delta))
+	arm_r.rotation.z = lerp_angle(arm_r.rotation.z, arm_lag.x * 0.8 - 0.059 * vel_smooth.x - 0.02 * sprint_blend, 1.0 - exp(-8.0 * delta))
+	arm_r.position.x = 0.302 + bob_x * 0.62 - arm_lag.x * 0.21 + 0.012 * sprint_blend
+	arm_r.position.y = lerpf(arm_r.position.y, -0.240 - 0.003 * lift_speed + bob_y * 0.42 + breathe * 0.42 - 0.009 * dip + resting + 0.024 * reach - 0.016 * sprint_blend - 0.014 * land_bounce + 0.004 * step_dip, 1.0 - exp(-13.0 * delta))
+	arm_r.position.z = lerpf(arm_r.position.z, -0.530 - 0.020 * dip - 0.026 * reach - 0.018 * sprint_blend + 0.005 * sin(bob_phase * 2.0) * clampf(bob_amp * 36.0, 0.0, 1.0), 1.0 - exp(-12.0 * delta))
+
+	# 身体：自定义人物模型跟着步频摆腿（CharacterActor），默认外观仍用程序化裤腿。
 	legs.rotation.y = yaw
-	legs.scale.y = 0.72 if crouching else 1.0
-	legs.visible = pitch > -0.52
-	leg_l.position.z = sw
-	leg_r.position.z = -sw
+	if self_actor != null and is_instance_valid(self_actor):
+		self_actor.set_motion(moving and not airborne, move01)
+		self_actor.scale.y = lerpf(self_actor.scale.y, 0.86 if crouching else 1.0, 1.0 - exp(-10.0 * delta))
+	if proc_body != null and proc_body.visible:
+		proc_body.scale.y = 0.72 if crouching else 1.0
+		leg_l.position.z = sw
+		leg_r.position.z = -sw
+	legs.visible = third_person or pitch > (-1.02 if _has_fp_body() else -0.52)
 
 	var look := -camera.global_transform.basis.z
 	if flash_on:

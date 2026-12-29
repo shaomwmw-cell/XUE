@@ -228,6 +228,12 @@ var vs_fps:OptionButton
 var vs_shadow:OptionButton
 var vs_fx:OptionButton
 var start_button:Button
+# 1.18：人物选择（花名册）与第三人称
+var character_panel:Control
+var character_page:CharacterSelectPage
+var char_button:Button
+var pause_view:Button
+var remote_actors:Dictionary = {}
 
 func _build_menu() -> void:
 	# Menu 的父级是 Node2D，不能用相反锚点 + 最小尺寸居中。
@@ -315,6 +321,19 @@ func _build_menu() -> void:
 	multiplayer_panel=_overlay(menu,"Multiplayer")
 	multiplayer_panel.visibility_changed.connect(_menu_focus)
 	_multiplayer_ui()
+	# 1.18 值班人员选择页（主菜单右侧入口）
+	char_button=U.button(mf,"值班人员 · 等待分配",862,556,318,66,false,19)
+	char_button.name="Character"
+	char_button.pressed.connect(_open_characters)
+	character_panel=_overlay(menu,"Character")
+	character_panel.visibility_changed.connect(_menu_focus)
+	character_page=CharacterSelectPage.new()
+	character_page.name="Page"
+	character_panel.add_child(character_page)
+	character_page.build(character_panel)
+	character_page.confirmed.connect(_on_character_confirmed)
+	character_page.closed.connect(_on_character_closed)
+	_refresh_char_button()
 
 func _build_desktop_settings() -> void:
 	var box:=_dialog(settings_panel,"游戏设置","夜班配置",610,690)
@@ -646,7 +665,7 @@ func _enter_with_loading(chapter_index:=0, restore:Dictionary={})->void:
 	_net_after_enter()
 
 func _begin()->void:
-	if loading_busy or settings_panel.visible or multiplayer_panel.visible or (lobby_panel!=null and lobby_panel.visible) or start_button.disabled:return
+	if loading_busy or settings_panel.visible or multiplayer_panel.visible or (character_panel!=null and character_panel.visible) or (lobby_panel!=null and lobby_panel.visible) or start_button.disabled:return
 	# 单人入口不依赖网络初始化，也不关闭引擎的默认离线 peer。
 	if is_instance_valid(net) and net.is_inside_tree() and net.get("active"):
 		net.call("close")
@@ -660,7 +679,7 @@ func _begin()->void:
 
 func _begin_chapter(idx:int)->void:
 	# 从主菜单直接进入第一章（住院楼）；与序章共用加载页与世界接口。
-	if loading_busy or settings_panel.visible or multiplayer_panel.visible or (lobby_panel!=null and lobby_panel.visible) or start_button.disabled:return
+	if loading_busy or settings_panel.visible or multiplayer_panel.visible or (character_panel!=null and character_panel.visible) or (lobby_panel!=null and lobby_panel.visible) or start_button.disabled:return
 	if is_instance_valid(net) and net.is_inside_tree() and net.get("active"):
 		net.call("close")
 	_net_clear_remote()
@@ -670,7 +689,7 @@ func _begin_chapter(idx:int)->void:
 	start_button.disabled=false
 
 func _continue_saved()->void:
-	if loading_busy or settings_panel.visible or multiplayer_panel.visible or (lobby_panel!=null and lobby_panel.visible) or start_button.disabled:return
+	if loading_busy or settings_panel.visible or multiplayer_panel.visible or (character_panel!=null and character_panel.visible) or (lobby_panel!=null and lobby_panel.visible) or start_button.disabled:return
 	var d:=_read_save()
 	if d.is_empty():
 		_refresh_continue()
@@ -705,12 +724,12 @@ func _dialog(parent:Control,title:String,tag:String,w:int,h:int)->Panel:
 func _menu_focus()->void:
 	# 遮罩下的菜单不接收键盘焦点。
 	if not menu.visible or multiplayer_panel==null:return
-	var blocked:=settings_panel.visible or multiplayer_panel.visible or (lobby_panel!=null and lobby_panel.visible)
-	for item in [start_button,menu_frame.get_node("Config"),menu_frame.get_node("Multi")]:
+	var blocked:=settings_panel.visible or multiplayer_panel.visible or (lobby_panel!=null and lobby_panel.visible) or (character_panel!=null and character_panel.visible)
+	for item in [start_button,menu_frame.get_node("Config"),menu_frame.get_node("Multi"),menu_frame.get_node("Character")]:
 		item.focus_mode=Control.FOCUS_NONE if blocked else Control.FOCUS_ALL
 
 func _open_settings() -> void:
-	if multiplayer_panel.visible or (lobby_panel!=null and lobby_panel.visible) or start_button.disabled:return
+	if multiplayer_panel.visible or (character_panel!=null and character_panel.visible) or (lobby_panel!=null and lobby_panel.visible) or start_button.disabled:return
 	sound_slider.value=round(audio.gain*100)
 	settings_sfx.button_pressed=audio.is_enabled()
 	settings_amb.button_pressed=ambient_choice
@@ -731,9 +750,46 @@ func _open_settings() -> void:
 func phone_mobile_controls_ready()->bool:
 	return phone_sens!=null and phone_fov!=null and phone_invert!=null and phone_left!=null and phone_vibe!=null
 
+func _refresh_char_button() -> void:
+	if char_button==null:return
+	var e:=CharacterRoster.current()
+	char_button.text="值班人员 · %s   ▸" % str(e.get("name","默认"))
+
+func _open_characters() -> void:
+	if settings_panel.visible or multiplayer_panel.visible or (lobby_panel!=null and lobby_panel.visible) or start_button.disabled:return
+	character_page.open(CharacterRoster.current_id())
+	character_panel.show()
+
+func _on_character_confirmed(id:String) -> void:
+	if CharacterRoster.set_current(id):
+		_refresh_char_button()
+		if player!=null:player.set_character(id)
+
+func _on_character_closed() -> void:
+	_refresh_char_button()
+	if character_panel!=null:character_panel.hide()
+
+func _on_view_mode(on:bool) -> void:
+	if hands_rect!=null and is_instance_valid(hands_rect):
+		hands_rect.visible=not on
+	_refresh_view_btn()
+
+func _refresh_view_btn() -> void:
+	if pause_view==null or not is_instance_valid(pause_view):return
+	var on:bool = player!=null and player.third_person
+	if phone:
+		pause_view.text="第三人称视角      " + ("✓ 开" if on else "关")
+	else:
+		pause_view.text="第三人称视角    V      " + ("✓ 开" if on else "关")
+
+func _toggle_view_mode() -> void:
+	if player==null:return
+	player.toggle_third_person()
+	_refresh_view_btn()
+
 func _open_multiplayer() -> void:
 	if not is_instance_valid(net) or not net.is_node_ready():return
-	if not settings_panel.visible and not (lobby_panel!=null and lobby_panel.visible) and not start_button.disabled:
+	if not settings_panel.visible and not (character_panel!=null and character_panel.visible) and not (lobby_panel!=null and lobby_panel.visible) and not start_button.disabled:
 		multiplayer_panel.show()
 		if direct_hint!=null:
 			direct_hint.text="② 同 WiFi 直连 · 本机 %s / v%d" % [str(net.call("local_ip")),int(net.call("_local_version"))]
@@ -823,22 +879,26 @@ func _build_hud() -> void:
 	U.label(jp,"按收集时间倒序排列",48,508,420,50,20 if phone else 16,Color("695f4e"))
 	U.button(jp,"返回医院" if phone else "返回医院    J / Esc",585,506,248,60 if phone else 50,true,23 if phone else 19).pressed.connect(_close_journal)
 	pause_panel=_overlay(ui_full,"Pause")
-	var pb:=_dialog(pause_panel,"夜班暂停","",478,390 if phone else 354)
+	var pb:=_dialog(pause_panel,"夜班暂停","",478,472 if phone else 420)
 	watch.paused_clock=pb.get_node("Caption")
 	if phone:
-		U.button(pb,"继续游戏",40,110,398,64,true,25).pressed.connect(_resume)
-		U.button(pb,"返回主菜单",40,190,398,60,false,23).pressed.connect(back_to_menu)
-		pause_help=U.button(pb,"操作说明",40,258,398,54,false,22)
+		U.button(pb,"继续游戏",40,100,398,60,true,25).pressed.connect(_resume)
+		U.button(pb,"返回主菜单",40,172,398,58,false,23).pressed.connect(back_to_menu)
+		pause_help=U.button(pb,"操作说明",40,242,398,54,false,22)
 		pause_help.pressed.connect(func():
 			pause_panel.hide()
 			_resume()
 			if deck!=null and deck.has_method("show_onboarding"):deck.show_onboarding()
 		)
-		U.label(pb,"进度已自动保存，可随时回主菜单继续夜班。",40,318,398,44,18,U.MUTED,HORIZONTAL_ALIGNMENT_CENTER)
+		pause_view=U.button(pb,"第三人称视角      关",40,308,398,54,false,22)
+		pause_view.pressed.connect(_toggle_view_mode)
+		U.label(pb,"进度已自动保存，可随时回主菜单继续夜班。",40,388,398,40,18,U.MUTED,HORIZONTAL_ALIGNMENT_CENTER)
 	else:
-		U.button(pb,"继续游戏    Esc",40,121,398,54,true,19).pressed.connect(_resume)
-		U.button(pb,"返回主菜单",40,191,398,51).pressed.connect(back_to_menu)
-		U.label(pb,"进度已自动保存，可随时回主菜单继续夜班。",40,261,398,45,16,U.MUTED,HORIZONTAL_ALIGNMENT_CENTER)
+		U.button(pb,"继续游戏    Esc",40,106,398,52,true,19).pressed.connect(_resume)
+		U.button(pb,"返回主菜单",40,170,398,48).pressed.connect(back_to_menu)
+		pause_view=U.button(pb,"第三人称视角    V      关",40,230,398,46,false,18)
+		pause_view.pressed.connect(_toggle_view_mode)
+		U.label(pb,"进度已自动保存，可随时回主菜单继续夜班。",40,296,398,44,15,U.MUTED,HORIZONTAL_ALIGNMENT_CENTER)
 	# 贴脸突脸层：盖在所有 HUD 与档案面板之上，平时完全不绘制。
 	scare_shade=U.rect(ui_full,0,0,vp.x,vp.y,Color(0,0,0,0))
 	scare_shade.name="ScareShade"
@@ -873,6 +933,7 @@ func _pause()->void:
 	audio.stop_voice()
 	audio.set_heartbeat(0.0)
 	pause_panel.show()
+	_refresh_view_btn()
 	prompt_bg.hide();focus_ring.hide()
 	if phone:deck.release_all()
 	player.input_enabled=false
@@ -990,9 +1051,19 @@ func _remote_avatar(id:int)->Node3D:
 	var n:=Node3D.new()
 	n.name="Peer%d"%id
 	world_root.add_child(n)
-	var mat:=BNet.m("peer",Color(0.40,0.45,0.43),0.9)
-	BNet.cyl(n,0.21,1.04,Vector3(0,0.62,0),mat,10)
-	BNet.sph(n,0.18,Vector3(0,1.30,0),mat)
+	# 1.18：队友替身用本机选中的值班人员模型（带 Idle / Walk / Run 动作）；默认外观回退胶囊体。
+	var actor:=CharacterActor.new()
+	actor.name="Body"
+	var ok:=actor.setup(CharacterRoster.current_id())
+	if ok:
+		n.add_child(actor)
+		actor.set_motion(false)
+		remote_actors[id]=actor
+	else:
+		actor.free()
+		var mat:=BNet.m("peer",Color(0.40,0.45,0.43),0.9)
+		BNet.cyl(n,0.21,1.04,Vector3(0,0.62,0),mat,10)
+		BNet.sph(n,0.18,Vector3(0,1.30,0),mat)
 	var lamp:=BNet.spot(n,Vector3(0,1.24,-0.10),Vector3(0,1.10,-6.0),Color(1.0,0.92,0.78),3.0,34.0,18.0)
 	lamp.name="Torch"
 	lamp.visible=false
@@ -1019,13 +1090,18 @@ func _net_pose(sender:int,p:Vector3,yaw:float,pitch:float,flash:bool,crouch:bool
 			remote_players[sender].queue_free()
 			remote_players.erase(sender)
 		remote_targets.erase(sender)
+		remote_actors.erase(sender)
 		return
 	var n:=_remote_avatar(sender)
 	# 1.15：10Hz 位姿改成插值跟随；首次出现或瞬移（>8m）直接落位。
+	var spd:=0.0
+	if remote_targets.has(sender):
+		spd=n.global_position.distance_to(p)*10.0
 	if not remote_targets.has(sender) or n.global_position.distance_to(p) > 8.0:
 		n.global_position=p
 		n.rotation.y=yaw
-	remote_targets[sender]={"p":p,"yaw":yaw}
+		spd=0.0
+	remote_targets[sender]={"p":p,"yaw":yaw,"spd":spd}
 	var t:=n.get_node_or_null("Torch") as SpotLight3D
 	if t!=null:t.visible=flash
 
@@ -1036,6 +1112,10 @@ func _tick_remote(delta: float) -> void:
 		var t: Dictionary = remote_targets[id]
 		n.global_position = n.global_position.lerp(t["p"],clampf(delta * 12.0,0.0,1.0))
 		n.rotation.y = lerp_angle(n.rotation.y,float(t["yaw"]),clampf(delta * 14.0,0.0,1.0))
+		var actor:CharacterActor=remote_actors.get(id)
+		if actor!=null and is_instance_valid(actor):
+			var spd:float=float(t.get("spd",0.0))
+			actor.set_motion(spd>0.32,clampf(spd/4.6,0.0,1.0))
 
 func _net_clear_remote() -> void:
 	for id in remote_players.keys():
@@ -1043,6 +1123,7 @@ func _net_clear_remote() -> void:
 		if is_instance_valid(n):n.queue_free()
 	remote_players.clear()
 	remote_targets.clear()
+	remote_actors.clear()
 
 func _net_event(sender:int,kind:String,text:String)->void:
 	if kind=="start":
@@ -1287,7 +1368,9 @@ func start_game(mode: int, progress:=Callable(), restore:Dictionary={}) -> void:
 		hud.get_node("UI").move_child(hands,0)
 		_full(hands)
 		hands_rect = hands
+		hands_rect.visible = not player.third_person
 		player.flash_changed.connect(_flash_state)
+		player.view_mode_changed.connect(_on_view_mode)
 		if progress.is_valid():
 			player.input_enabled=false
 			await progress.call(96,"开启住院楼照明" if chapter == 1 else "开启门诊楼照明")

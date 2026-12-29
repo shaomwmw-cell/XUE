@@ -46,7 +46,7 @@ SCRIPT_FILES = [
     "main", "net_session", "loading_screen", "touch_deck", "player",
     "chapter1_world", "chapter2_world", "night_access", "night_rounds",
     "audio_gen", "patrol_hud", "visual_settings", "narration", "horror_fx",
-    "anomaly_fx",
+    "anomaly_fx", "character_roster", "character_actor", "character_select",
 ]
 
 
