@@ -53,3 +53,12 @@
 *.key
 *.log
 *.miora
+
+# 8K 原始贴图体积过大（单个文件 160MB，超 GitHub 100MB 上限，且合计 945MB），不随仓库发布
+/GodotProject/assets/pbr/OfficeCeiling001_8K/
+/GodotProject/assets/pbr/Tiles133D_8K/
+/GodotProject/assets/pbr/Terrazzo019L_8K/
+/GodotProject/assets/pbr/worn_tile_floor_8K/
+/GodotProject/assets/pbr/painted_plaster_wall_8K/
+!/设计文档/
+!/文件目录说明.md

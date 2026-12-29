@@ -1,0 +1,509 @@
+extends CharacterBody3D
+class_name PlayerController
+
+const VS = preload("res://scripts/visual_settings.gd")
+const AudioGen = preload("res://scripts/audio_gen.gd")
+
+const WALK_SPEED := 3.0
+const SPRINT_SPEED := 4.6
+const CROUCH_SPEED := 1.7
+const MOUSE_SENS := 0.0026
+const JUMP_SPEED:=4.05
+const GRAVITY:=19.8
+const HEAD_HEIGHT:=1.82
+var lift_speed:=0.0
+var airborne:=false
+var landing:=0.0
+const EYE_Y := 1.66
+const CROUCH_Y := 1.15
+const COLLISION_RADIUS := 0.30
+const COLLISION_STEP := 0.18
+const FOOTPRINT_SAMPLES := [
+	Vector2.ZERO,
+	Vector2(1, 0), Vector2(-1, 0), Vector2(0, 1), Vector2(0, -1),
+	Vector2(0.7071068, 0.7071068), Vector2(-0.7071068, 0.7071068),
+	Vector2(0.7071068, -0.7071068), Vector2(-0.7071068, -0.7071068),
+]
+
+@onready var camera: Camera3D = $Camera3D
+
+var world: Node3D
+var audio: AudioGen
+var yaw: float = 0.0
+var pitch: float = 0.0
+var step_timer: float = 0.0
+var flash_on: bool = false
+var input_enabled: bool = false
+var joy_move: Vector2 = Vector2.ZERO
+var phone:=preload("res://scripts/touch_deck.gd").wanted()
+var joy_run:=false
+var joy_active: bool = false
+var crouching: bool = false
+
+# 平滑移动
+var vel_smooth: Vector2 = Vector2.ZERO
+var bob_phase: float = 0.0
+var bob_amp: float = 0.0
+var view_roll: float = 0.0
+# 第一人称身体
+signal flash_changed(on: bool)
+var hand_view: SubViewport
+var switch_cap: MeshInstance3D
+var indicator: StandardMaterial3D
+var suede:=ShaderMaterial.new()
+var press_elapsed:=1.0
+var use_elapsed:=1.0
+var arm_lag:=Vector2.ZERO
+var kick:=0.0
+var arm_r: Node3D
+var legs: Node3D
+var spill: OmniLight3D
+var leg_l: Node3D
+var leg_r: Node3D
+
+func _ready() -> void:
+	camera.rotation_order = EulerOrder.EULER_ORDER_YXZ
+	camera.position = Vector3(0, EYE_Y, 0)
+	_build_body()
+
+const B = preload("res://scripts/builder.gd")
+
+# 手持物有独立深度缓冲；光束依然由医院场景中的相机发出。
+func _build_body() -> void:
+	hand_view = SubViewport.new()
+	hand_view.size = Vector2i(832,468) if phone else Vector2i(1280,720)
+	hand_view.own_world_3d = true
+	hand_view.transparent_bg = true
+	hand_view.msaa_3d = Viewport.MSAA_DISABLED if phone else Viewport.MSAA_2X
+	hand_view.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
+	add_child(hand_view)
+	var eye := Camera3D.new()
+	eye.fov = 60
+	eye.near = 0.015
+	hand_view.add_child(eye)
+	var key := DirectionalLight3D.new()
+	key.rotation_degrees = Vector3(-48, -35, 0)
+	key.light_color = Color("e6d6bd")
+	key.light_energy = 0.26
+	hand_view.add_child(key)
+	B.light(eye, Vector3(0.57,0.07,-0.84),Color("a9d5e0"),0.20,1.4)
+	arm_r = Node3D.new()
+	eye.add_child(arm_r)
+	arm_r.position = Vector3(0.302,-0.242,-0.535)
+	arm_r.rotation.y = 0.33
+	var cloth := B.m("coat",Color("637c78"))
+	var seam := B.m("hem",Color("b2bab0"))
+	var grip:=preload("res://scripts/pbr.gd").get_mat("painted_metal",Vector2(1.42,0.8),Color("303834")).duplicate() as StandardMaterial3D
+	var steel:=preload("res://scripts/pbr.gd").get_mat("metal",Vector2(1.45,0.77),Color("818882")).duplicate() as StandardMaterial3D
+	var brass := B.m("brass",Color("bd8542"),0.39,0.42)
+	grip.albedo_texture=null
+	grip.metallic=0.32
+	grip.roughness=0.72
+	steel.metallic=0.43
+	steel.metallic_texture=null
+	var axis := Vector3(PI/2,0,0)
+	arm_r.scale=Vector3.ONE*0.69
+	# 袖管向屏幕右下延伸，收口处有两道缝边。
+	var sleeve := Node3D.new()
+	arm_r.add_child(sleeve)
+	sleeve.position = Vector3(0.041,-0.061,0.115)
+	sleeve.rotation = Vector3(0.49,0.18,0)
+	var cuff:=MeshInstance3D.new()
+	cuff.mesh=preload("res://assets/models/storm_cuff.res")
+	var twill:=ShaderMaterial.new()
+	twill.shader=preload("res://scripts/tailored.gdshader")
+	cuff.material_override=twill
+	sleeve.add_child(cuff)
+	# 一体曲面握持网格，内侧按筒身半径留空。
+	var palm := MeshInstance3D.new()
+	palm.mesh = preload("res://assets/models/patrol_grip.res")
+	suede.shader=preload("res://scripts/suede.gdshader")
+	palm.material_override=suede
+	arm_r.add_child(palm)
+	# The wrist stays within the cuff; the switch and key light are outside the thumb.
+	var binding:=B.m("wrist_rib",Color("463b2c"),0.84)
+	var knit:=B.cyl(sleeve,0.046,0.035,Vector3(0,0,-0.009),binding,36,axis)
+	(knit.mesh as CylinderMesh).top_radius=0.042
+	for z in [-0.021,-0.015,-0.009,-0.003]:
+		B.torus(sleeve,0.044,0.0013,Vector3(0,0,z),binding,axis)
+	B.cyl(sleeve,0.058,0.003,Vector3.ZERO,binding,36,axis)
+	for i in 24:
+		var p := Vector3(0.033*cos(i*TAU/24),0.033*sin(i*TAU/24),0.077)
+		B.cyl(arm_r,0.0028,0.004,p,steel,8,axis)
+	B.cyl(arm_r,0.027,0.005,Vector3(0,0,0.077),grip,32,axis)
+	B.cyl(arm_r,0.019,0.006,Vector3(0,0,0.079),steel,32,axis)
+	B.cyl(arm_r,0.038,0.211,Vector3(0,0,-0.0365),grip,32,axis)
+	for i in 6:
+		B.cyl(arm_r,0.04,0.005,Vector3(0,0,-0.066-i*0.011),steel,32,axis)
+	var head := B.cyl(arm_r,0.058,0.054,Vector3(0,0,-0.155),steel,32,axis)
+	(head.mesh as CylinderMesh).top_radius = 0.041
+	for ring in [[0.070,0.039,0.012,steel],[-0.126,0.043,0.008,brass],[-0.19,0.059,0.034,grip],[-0.21,0.061,0.009,brass]]:
+		B.cyl(arm_r,ring[1],ring[2],Vector3(0,0,ring[0]),ring[3],32,axis)
+	B.cyl(arm_r,0.016,0.01,Vector3(0,0.038,-0.039),steel,24)
+	indicator = B.m("torch_switch",Color("c0592c"),0.5,0.1,null,Color("ffad41"),0)
+	switch_cap = B.cyl(arm_r,0.012,0.008,Vector3(0,0.045,-0.039),indicator,24)
+	var flash := world_flashlight()
+	flash.position = Vector3(0.035,-0.045,-0.04)
+	flash.shadow_enabled = true
+	# 1.12：手电加宽光锥、放缓衰减、拉长射程，角落与墙面不再照不亮。
+	flash.spot_range=26.0 if phone else 30.0
+	flash.spot_attenuation=0.62
+	flash.spot_angle_attenuation = 0.72
+	flash.spot_angle=37.0
+	flash.light_color=Color("ffe0b0")
+	# 手电体积光：Forward+ 下在雾里成柱；手机端无体积雾，仅保留强度光斑。
+	flash.light_volumetric_fog_energy=0.78
+	flash.light_specular=0.85
+	# 贴身手电溢光：镜头脚边与近处墙面留一点柔和的暖光，画面边缘不再死黑。
+	spill = OmniLight3D.new()
+	spill.name = "FlashSpill"
+	spill.light_color = Color("ffd9a8")
+	spill.light_energy = 0.0
+	spill.omni_range = 3.6 if not phone else 3.0
+	spill.omni_attenuation = 1.5
+	spill.light_specular = 0.05
+	spill.shadow_enabled = false
+	add_child(spill)
+	spill.position = Vector3(0.0, 1.42, -0.22)
+	spill.visible = false
+	set_flash(false)
+
+	# 腿跟随身体朝向而非相机俯仰，脚底固定在地面上。
+	legs = Node3D.new()
+	add_child(legs)
+	var pants := B.m("pants",Color("40545a"))
+	# 相机向下时只看见外套的前襟，布片上端收向身后，不用封口圆筒。
+	var coat_mesh:=SurfaceTool.new()
+	coat_mesh.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for j in 17:
+		var t:=j/16.0
+		for i in 41:
+			var u:=(i-20)/20.0
+			var x:=u*(0.226-0.033*t)
+			var y:=0.857+t*0.615+0.027*absf(u)
+			var z:=-0.068+0.205*t+u*u*0.083+0.006*sin(15*u+2*t)
+			if u>0:z-=0.008
+			coat_mesh.add_vertex(Vector3(x,y,z))
+			if i*j>0:
+				var k:=j*41+i
+				for idx in [k-42,k-41,k,k-42,k,k-1]:coat_mesh.add_index(idx)
+	coat_mesh.generate_normals()
+	var front:=MeshInstance3D.new()
+	front.mesh=coat_mesh.commit()
+	front.material_override=cloth
+	legs.add_child(front)
+	for i in 4:
+		var t:=0.13+i*0.19
+		B.cyl(legs,0.012,0.006,Vector3(0.014,0.857+t*0.615,-0.078+0.205*t),seam,18,axis)
+	B.tube(legs,0.002,Vector3(0,0.857,-0.076),Vector3(0,1.472,0.129),seam)
+	B.light(legs,Vector3(0,0.96,-0.29),Color("bdd6dc"),0.047,0.69)
+	var shoe := B.m("shoe",Color("201f1c"))
+	for side in [-1,1]:
+		var leg := Node3D.new()
+		legs.add_child(leg)
+		leg.position.x = side*0.11
+		if side == -1: leg_l = leg
+		else: leg_r = leg
+		var shin:=B.cyl(leg,0.064,0.41,Vector3(0,0.303,0),pants,28)
+		(shin.mesh as CylinderMesh).top_radius=0.087
+		for i in 4:
+			B.sph(leg,1,Vector3(0,0.14+i*0.021,0),pants,Vector3(0.073,0.023,0.078)).rotation.z=0.12*sin(i*1.8)
+		B.sph(leg,1,Vector3(0,0.52,-0.008),pants,Vector3(0.089,0.111,0.096))
+		var thigh:=B.cyl(leg,0.088,0.44,Vector3(0,0.738,0.071),pants,32)
+		(thigh.mesh as CylinderMesh).top_radius=0.109
+		thigh.rotation.x=0.30
+		B.sph(leg,1,Vector3(0,0.96,0.136),pants,Vector3(0.107,0.125,0.133))
+		var sole:=B.m("boot_sole",Color("141614"),0.89)
+		B.sph(leg,1,Vector3(0,0.027,-0.054),sole,Vector3(0.078,0.027,0.153))
+		B.sph(leg,1,Vector3(0,0.062,-0.056),shoe,Vector3(0.074,0.054,0.148))
+		B.sph(leg,1,Vector3(0,0.10,-0.012),shoe,Vector3(0.071,0.085,0.089))
+		for i in 4:
+			B.tube(leg,0.003,Vector3(-0.032,0.146-i*0.009,-0.068-i*0.012),Vector3(0.032,0.146-i*0.009,-0.068-i*0.012),sole,8)
+	# 低头看地时第一人称自己的身体会挡住手电，在地面投下一大片阴影：
+	# 自己的身体不参与手电投影；同时低头超过约 30° 时隐藏腿部/前襟，避免一团衣服糊在画面下方。
+	for body_mi in legs.find_children("*","MeshInstance3D",true,false):
+		body_mi.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+func world_flashlight() -> SpotLight3D:
+	return get_node_or_null("Camera3D/SpotLight3D") as SpotLight3D
+
+func setup(w: Node3D, a: AudioGen) -> void:
+	world = w
+	audio = a
+
+func spawn(pos: Vector3, look_yaw: float) -> void:
+	global_position = Vector3(pos.x, 0, pos.z)
+	lift_speed=0.0
+	landing=0.0
+	airborne=false
+	camera.position=Vector3.UP*EYE_Y
+	yaw = look_yaw
+	pitch = 0.0
+	arm_lag=Vector2.ZERO
+	kick=0.0
+	press_elapsed=1.0
+	use_elapsed=1.0
+	suede.set_shader_parameter("press",0.0)
+	crouching=false
+	bob_amp=0
+	view_roll=0
+	vel_smooth = Vector2.ZERO
+	bob_phase = 0.0
+	camera.rotation = Vector3(pitch, yaw, 0)
+	step_timer = 0.0
+	call_deferred("mouse_capture")
+
+func mouse_capture() -> void:
+	if not phone:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+func release_mouse() -> void:
+	if not phone:
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+func _position_is_blocked(test_pos: Vector3) -> bool:
+	if world == null:
+		return true
+	for sample: Vector2 in FOOTPRINT_SAMPLES:
+		if world.is_blocked(test_pos.x + sample.x * COLLISION_RADIUS, test_pos.z + sample.y * COLLISION_RADIUS,test_pos.y):
+			return true
+	return false
+
+func _move_axis(distance: float, along_x: bool) -> void:
+	if absf(distance) < 0.000001:
+		return
+	# 分段扫掠，避免帧率骤降时一步跨过墙格；碰撞时停止而不是重复加位移。
+	var step_count := maxi(1, int(ceil(absf(distance) / COLLISION_STEP)))
+	var step := distance / float(step_count)
+	for _i in range(step_count):
+		var candidate := global_position
+		if along_x:
+			candidate.x += step
+		else:
+			candidate.z += step
+		if _position_is_blocked(candidate):
+			break
+		global_position = candidate
+
+func _input(event: InputEvent) -> void:
+	if not input_enabled:
+		return
+	if phone and (event is InputEventMouse or event is InputEventScreenDrag):return
+	if event is InputEventKey and event.keycode == KEY_TAB and not event.echo:
+		if event.pressed: release_mouse()
+		else: mouse_capture()
+		get_viewport().set_input_as_handled()
+		return
+	# 鼠标移动直接转视角（捕获模式下）
+	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		# 过滤鼠标捕获瞬间的跳变（Windows 切换模式会产生巨大相对位移）
+		if abs(event.relative.x) > 40.0 or abs(event.relative.y) > 40.0:
+			get_viewport().set_input_as_handled()
+			return
+		arm_lag=(arm_lag+event.relative*0.00041*VS.look_sens).limit_length(0.043)
+		yaw -= event.relative.x * MOUSE_SENS * VS.look_sens
+		pitch -= event.relative.y * MOUSE_SENS * VS.look_sens * (-1.0 if VS.invert_y else 1.0)
+		pitch = clampf(pitch, -1.25, 1.25)
+		get_viewport().set_input_as_handled()
+		return
+	if event is InputEventMouseButton and event.pressed:
+		if event.button_index == MOUSE_BUTTON_LEFT:
+			if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and not OS.has_feature("mobile"):
+				return
+			try_use()
+			get_viewport().set_input_as_handled()
+			return
+	if event is InputEventScreenDrag and not joy_active:slide_look(event.relative)
+	if event.is_action_pressed("interact"):try_use()
+	elif event.is_action_pressed("flashlight"):set_flash(not flash_on)
+	elif event.is_action_pressed("jump"):try_jump()
+	elif event.is_action_pressed("crouch"):try_crouch()
+	else:return
+	get_viewport().set_input_as_handled()
+
+func slide_look(motion:Vector2)->void:
+	if not input_enabled:return
+	arm_lag=(arm_lag+motion*0.00041*VS.look_sens).limit_length(0.043)
+	yaw-=motion.x*0.0052*VS.look_sens
+	pitch=clampf(pitch-motion.y*0.0052*VS.look_sens*(-1.0 if VS.invert_y else 1.0),-1.25,1.25)
+
+func try_use()->void:
+	if input_enabled and world!=null and not airborne:
+		use_elapsed=0.0
+		VS.haptic(12)
+		var p:=global_position
+		var d:=-camera.global_transform.basis.z
+		var e:=camera.position.y
+		var net:=get_node_or_null("/root/NetSession")
+		if net!=null and bool(net.get("active")):
+			net.call("send_interact",p,d,e)
+		else:
+			world.interact(p,d,e)
+
+func try_jump()->void:
+	if input_enabled and world!=null and world.staged.is_empty() and not airborne:
+		crouching=false
+		airborne=true
+		lift_speed=JUMP_SPEED
+		step_timer=0
+
+func try_crouch()->void:
+	if input_enabled and not airborne and world.staged.is_empty():crouching=not crouching
+
+func _ceiling_limit(pos:Vector3)->float:
+	# Doorway lintels have 2.20 m clearance; the feet never leave the horizontal collision solver.
+	var cap:=0.72
+	for spec in world.DOORWAY_CELLS:
+		var dx:=absf(pos.x-world._wx(spec[0]))
+		var dz:=absf(pos.z-world._wz(spec[1]))
+		if dx<1.92 and dz<0.49:cap=minf(cap,2.195-HEAD_HEIGHT)
+	return cap
+
+func _jump_tick(delta:float)->void:
+	landing=move_toward(landing,0.0,delta*5)
+	if not airborne and global_position.y<=0.0:return
+	var support:=0.0
+	for offset:Vector2 in FOOTPRINT_SAMPLES:
+		support=maxf(support,world.step_height(global_position.x+offset.x*COLLISION_RADIUS,global_position.z+offset.y*COLLISION_RADIUS))
+	if not airborne:
+		if global_position.y<=support+0.001:return
+		airborne=true
+		lift_speed=0.0
+	var next:=global_position.y+lift_speed*delta-GRAVITY*delta*delta*0.5
+	lift_speed-=GRAVITY*delta
+	var cap:=_ceiling_limit(global_position)
+	if next>=cap:
+		next=cap
+		lift_speed=minf(0.0,lift_speed)
+	global_position.y=maxf(support,next)
+	if next>support:return
+	airborne=false
+	landing=1.0
+	lift_speed=0.0
+	step_timer=0.0
+	if audio!=null:audio.step(true,false,_tile_floor())
+
+func _tile_floor()->bool:
+	var cell:Vector2i=world.cell_of(global_position.x,global_position.z)
+	return cell.y<5 or (cell.y<9 and (cell.x<7 or cell.x>=16)) or (cell.y>=9 and cell.y<14 and cell.x>=15)
+
+func _physics_process(delta: float) -> void:
+	if not input_enabled or world == null:
+		return
+	# 直接读取按键 + 输入映射双保险
+	var f := Input.get_axis("move_back", "move_forward")
+	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP): f += 1.0
+	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN): f -= 1.0
+	var s := Input.get_axis("move_left", "move_right")
+	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): s += 1.0
+	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): s -= 1.0
+	var target := Vector2(s, -f) + joy_move
+	if not world.staged.is_empty():
+		target=Vector2.ZERO
+		vel_smooth=Vector2.ZERO
+		var anchor:Vector3=world.staged.pos
+		match world.staged.id:
+			"window":anchor=world.shift.ACTOR+Vector3(0,1.445,0.10)
+			"elevator":anchor=Vector3(3.77,1.42,6.68)
+		var aim:=anchor-camera.global_position
+		var rate:=1.0-exp(-7.0*delta)
+		yaw=lerp_angle(yaw,atan2(-aim.x,-aim.z),rate)
+		pitch=lerpf(pitch,clampf(asin(aim.normalized().y),-1.25,1.25),rate)
+	if target.length() > 1.0:
+		target = target.normalized()
+	vel_smooth = vel_smooth.lerp(target, clampf(delta * 15.0, 0.0, 1.0))
+	if vel_smooth.length() < 0.01:
+		vel_smooth = Vector2.ZERO
+
+	var sprinting := joy_run or Input.is_key_pressed(KEY_SHIFT)
+	var base := CROUCH_SPEED if crouching else (SPRINT_SPEED if sprinting else WALK_SPEED)
+	var speed: float = base * float(VS.SPEED_SCALE[VS.speed])
+	var moving := vel_smooth.length() > 0.05
+	if moving:
+		var sin_y := sin(yaw)
+		var cos_y := cos(yaw)
+		var mx := (vel_smooth.x * cos_y + vel_smooth.y * sin_y) * speed * delta
+		var mz := (-vel_smooth.x * sin_y + vel_smooth.y * cos_y) * speed * delta
+		# 分轴扫掠碰撞；每轴只应用一次实际位移，避免旧逻辑重复移动导致穿墙。
+		var before:=global_position
+		_move_axis(mx, true)
+		_move_axis(mz, false)
+		bob_phase += delta * (8.0 if sprinting else (4.4 if crouching else 6.2))
+		bob_amp = lerpf(bob_amp, 0.024, clampf(delta * 8.0, 0, 1))
+		view_roll = lerpf(view_roll, -vel_smooth.x * 0.014, clampf(delta * 6.0, 0, 1))
+		if not airborne and global_position.distance_squared_to(before)>0.000001:
+			step_timer+=delta
+			var step_interval := 0.68 if crouching else (0.44 if sprinting else 0.58)
+			if step_timer>step_interval:
+				step_timer=0.0
+				if audio!=null:audio.step(sprinting,crouching,_tile_floor())
+	else:
+		bob_amp = lerpf(bob_amp, 0.0, clampf(delta * 6.0, 0, 1))
+		view_roll = lerpf(view_roll, 0.0, clampf(delta * 6.0, 0, 1))
+
+	_jump_tick(delta)
+	# 呼吸 + 步伐起伏
+	var breathe := sin(float(Time.get_ticks_msec()) * 0.0016) * 0.008
+	var settle:=sin(PI*landing)*0.034
+	var bob_y := 0.0 if airborne else sin(bob_phase)*bob_amp-settle
+	var bob_x := cos(bob_phase * 0.5) * bob_amp * 0.55
+	var eye := CROUCH_Y if crouching else EYE_Y
+	camera.position = Vector3(bob_x, eye + breathe + bob_y, 0)
+	camera.rotation = Vector3(pitch, yaw, view_roll)
+
+	# 手臂与腿摆动
+	var sw := clampf(sin(bob_phase) * bob_amp * 2.6,-0.068,0.068)
+	arm_lag=arm_lag.lerp(Vector2.ZERO,1.0-exp(-delta*9.4))
+	kick=move_toward(kick,0,delta*5.7)
+	var dip:=sin(kick*PI)
+	if use_elapsed<1.0:
+		use_elapsed=minf(1.0,use_elapsed+delta/0.32)
+	var reach:=sin(clampf(use_elapsed,0.0,1.0)*PI)
+	if press_elapsed<1.0:
+		press_elapsed=minf(1.0,press_elapsed+delta/0.34)
+		var press:=smoothstep(0,0.38,press_elapsed)-smoothstep(0.54,1,press_elapsed)
+		suede.set_shader_parameter("press",press)
+		switch_cap.position.y=(0.043 if flash_on else 0.047)-press*0.002
+	var resting:=-0.076 if not world.staged.is_empty() else 0.0
+	arm_r.rotation.x=-sw*0.35+arm_lag.y-0.044*dip-0.075*reach
+	arm_r.rotation.y=0.33+arm_lag.x
+	arm_r.rotation.z=lerp_angle(arm_r.rotation.z,arm_lag.x-0.059*vel_smooth.x,1-exp(-8*delta))
+	arm_r.position.x=0.302+bob_x*0.49-arm_lag.x*0.21
+	arm_r.position.y=lerpf(arm_r.position.y,-0.242-0.003*lift_speed+bob_y*0.36+breathe*0.39-0.009*dip+resting+0.028*reach,1-exp(-13*delta))
+	legs.rotation.y = yaw
+	legs.scale.y = 0.72 if crouching else 1.0
+	legs.visible = pitch > -0.52
+	leg_l.position.z = sw
+	leg_r.position.z = -sw
+
+	var look := -camera.global_transform.basis.z
+	if flash_on:
+		# 根据前方墙距减光，防止贴墙时反射一片白；1.12 整体提高一档亮度。
+		var torch := world_flashlight()
+		var distance := 2.8
+		for i in range(1,33):
+			var probe := torch.global_position + look * (i * 0.1)
+			if world.is_blocked(probe.x,probe.z) or probe.y <= 0 or probe.y >= 3.5:
+				distance = i * 0.1
+				break
+		torch.light_energy = clampf(1.9 + 0.42 * distance * distance, 2.6, 4.6)
+	var hint: String = "" if airborne else world.get_prompt(global_position, look,camera.position.y)
+	if world.signal_prompt != null:
+		world.signal_prompt.call(hint)
+
+func set_flash(on: bool) -> void:
+	if flash_on!=on and audio and input_enabled:
+		kick=1.0
+		press_elapsed=0.0
+		audio.switch_click()
+	flash_on = on
+	var sl := world_flashlight()
+	if sl:
+		sl.visible = on
+	if spill != null:
+		spill.visible = on
+		spill.light_energy = 0.36 if on else 0.0
+	if switch_cap:
+		switch_cap.position.y = 0.043 if on else 0.047
+		indicator.emission_energy_multiplier = 0.93 if on else 0.0
+	flash_changed.emit(on)

@@ -1,0 +1,1401 @@
+extends Node2D
+
+const Chapter1World = preload("res://scripts/chapter1_world.gd")
+const Chapter2World = preload("res://scripts/chapter2_world.gd")
+const PlayerController = preload("res://scripts/player.gd")
+const AudioGen = preload("res://scripts/audio_gen.gd")
+const VS = preload("res://scripts/visual_settings.gd")
+
+const Deck=preload("res://scripts/touch_deck.gd")
+const LoadingScreen=preload("res://scripts/loading_screen.gd")
+const Narration=preload("res://scripts/narration.gd")
+var phone:=Deck.wanted()
+var loading_layer: CanvasLayer
+var loading: Control
+var loading_busy: bool = false
+var deck:Control
+var flash_button: Button
+var world_root: Node3D
+var hud: CanvasLayer
+var menu: Control
+var doc_panel: Control
+var doc_title: Label
+var doc_body: RichTextLabel
+var prompt_label: Label
+var subtitle: Label
+var flash_rect: ColorRect
+var scare_face: TextureRect
+var scare_shade: ColorRect
+var face_tween: Tween
+var last_face_ms: int = -100000
+var face_textures: Array = []
+var face_index: int = -1
+var clue_label: Label
+var chapter_label: Label
+var watch:=preload("res://scripts/patrol_hud.gd").new()
+var settings_panel: Control
+var multiplayer_panel: Control
+var journal_panel: Control
+var ui_frame: Control
+var menu_frame: Control
+var menu_bg: TextureRect
+var vs_speed: OptionButton
+var net: Node
+var remote_players: Dictionary = {}
+var net_remote_event: bool = false
+var remote_event_ms: int = -100000
+var remote_event_sender: int = -1
+var pose_timer: float = 0.0
+var perf_t: float = 0.0
+var room_label: Label
+var room_input: LineEdit
+var room_status: Label
+var room_start: Button
+var direct_input: LineEdit
+var direct_hint: Label
+var lobby_panel: Control
+var lobby_code: Label
+var lobby_hint: Label
+var lobby_status: Label
+var lobby_start: Button
+var lobby_slots: Array = []
+var _overlays: Array = []
+var _last_vp: Vector2 = Vector2.ZERO
+var continue_button: Button
+var restart_button: Button
+var pause_help: Button
+var has_save: bool = false
+var _pending_restore: Dictionary = {}
+var _save_accum: float = 0.0
+const SAVE_PATH := "user://nightward_save.json"
+const SAVE_VERSION := 1
+var perf_frames: Array = []
+var perf_acc: float = 0.0
+var worlds: Dictionary = {}
+var phone_sens: HSlider
+var phone_fov: HSlider
+var phone_sens_val: Label
+var phone_fov_val: Label
+var phone_invert: Button
+var phone_left: Button
+var phone_vibe: Button
+var phone_scroll: ScrollContainer
+
+
+var audio: AudioGen
+var world
+var chapter := 0
+var hands_rect: TextureRect = null
+var player: PlayerController
+var in_game: bool = false
+var journal_entries: Array = []
+
+func _full(c: Control) -> void:
+	c.anchor_left = 0.0; c.anchor_top = 0.0
+	c.anchor_right = 1.0; c.anchor_bottom = 1.0
+	c.offset_left = 0.0; c.offset_top = 0.0
+	c.offset_right = 0.0; c.offset_bottom = 0.0
+
+func _safe_rect(vp: Vector2) -> Rect2:
+	# 挖孔屏 / 圆角 / 手势条安全区：把 1280×720 的 UI 画框放进可用区域（仅在手机端生效）。
+	var full := Rect2(Vector2.ZERO, vp)
+	if not phone:
+		return full
+	var ws := DisplayServer.window_get_size()
+	var safe := DisplayServer.get_display_safe_area()
+	if ws.x <= 0 or ws.y <= 0 or safe.size.x <= 0 or safe.size.y <= 0:
+		return full
+	if safe.position == Vector2i.ZERO and safe.size.x >= ws.x and safe.size.y >= ws.y:
+		return full
+	var sx := vp.x / float(ws.x)
+	var sy := vp.y / float(ws.y)
+	var r := Rect2(Vector2(safe.position.x * sx, safe.position.y * sy), Vector2(safe.size.x * sx, safe.size.y * sy))
+	if r.position.x < -0.5 or r.position.y < -0.5 or r.end.x > vp.x + 0.5 or r.end.y > vp.y + 0.5:
+		return full
+	return r
+
+func _layout() -> void:
+	var vp: Vector2 = get_viewport_rect().size
+	if vp == _last_vp: return
+	_last_vp = vp
+	var safe := _safe_rect(vp)
+	var off := Vector2(roundf(safe.position.x + (safe.size.x - 1280.0) * 0.5),
+		roundf(safe.position.y + (safe.size.y - 720.0) * 0.5))
+	off.x = clampf(off.x, 0.0, maxf(0.0, vp.x - 1280.0))
+	off.y = clampf(off.y, 0.0, maxf(0.0, vp.y - 720.0))
+	if menu != null:
+		menu.size = vp
+		if menu_frame != null: menu_frame.position = off
+		if menu_bg != null: menu_bg.size = vp
+	if ui_frame != null: ui_frame.position = off
+	for sc in _overlays:
+		if is_instance_valid(sc):
+			sc.size = vp
+			for ch in sc.get_children():
+				if ch is ColorRect:
+					ch.size = vp
+				elif ch is Panel:
+					ch.position = Vector2(roundf(safe.position.x + (safe.size.x - ch.size.x) * 0.5),
+						roundf(safe.position.y + (safe.size.y - ch.size.y) * 0.5))
+	if flash_rect != null: flash_rect.size = vp
+	if scare_shade != null: scare_shade.size = vp
+	if scare_face != null:
+		scare_face.size = vp
+		scare_face.pivot_offset = vp * 0.5
+
+func _ready() -> void:
+	world_root = $WorldRoot
+	hud = $HUD
+	menu = $Menu
+	audio = AudioGen.new()
+	add_child(audio)
+	_build_menu()
+	_build_lobby()
+	_build_hud()
+	# 分享版以菜单为首场景，_ready 期间根节点仍在添加子节点。
+	# 等根节点完成入树再创建 /root/NetSession，避免未挂载的孤立会话。
+	_init_net.call_deferred()
+	# 最上层加载画面，盖住菜单、HUD 与突脸层。
+	loading_layer=CanvasLayer.new()
+	loading_layer.layer=100
+	add_child(loading_layer)
+	loading=LoadingScreen.new()
+	loading_layer.add_child(loading)
+
+	menu.visible = true
+	hud.visible = false
+	VS.load_cfg()
+	VS.apply(self)
+	_layout()
+	get_viewport().size_changed.connect(_layout)
+	_refresh_continue()
+	if phone:
+		get_tree().quit_on_go_back=false
+
+func _notification(what:int)->void:
+	if not phone or not is_node_ready():return
+	if what==NOTIFICATION_APPLICATION_PAUSED or what==NOTIFICATION_APPLICATION_FOCUS_OUT:
+		if in_game:
+			_save_now()
+			deck.release_all()
+			if not pause_panel.visible:_pause()
+	elif what==NOTIFICATION_WM_GO_BACK_REQUEST:
+		if loading_busy:return
+		if not in_game:
+			if settings_panel.visible:settings_panel.hide()
+			elif multiplayer_panel.visible:multiplayer_panel.hide()
+			else:get_tree().quit()
+		elif doc_panel.visible:_close_doc()
+		elif journal_panel.visible:_close_journal()
+		elif pause_panel.visible:_resume()
+		else:_pause()
+
+# ========================= 原生菜单（代码绘制，无html/css） =========================
+const U=preload("res://scripts/night_ui.gd")
+var pause_panel:Control
+var ambient_choice:=true
+var subtitle_tween:Tween
+var subtitle_bg:Panel
+# 1.12 旁白语音：文档面板打开时先排队，收起后再读；narrated_ids 供验收脚本检查。
+var _narrate_queue:Array[String]=[]
+var narrated_ids:Array[String]=[]
+var focus_ring:Control
+var prompt_bg:Panel
+var flash_icon:Control
+var screen_font:=U.face()
+var title_font:=U.face(true)
+var current_session:=0
+var last_room_cell:=Vector2i(-1,-1)
+var settings_sfx:Button
+var settings_amb:Button
+var sound_slider:HSlider
+var quality:OptionButton
+var vs_fps:OptionButton
+var vs_shadow:OptionButton
+var vs_fx:OptionButton
+var start_button:Button
+
+func _build_menu() -> void:
+	# Menu 的父级是 Node2D，不能用相反锚点 + 最小尺寸居中。
+	menu.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+	menu.position=Vector2.ZERO
+	menu.size=get_viewport_rect().size
+	var theme:=Theme.new()
+	if phone:
+		# Use the project's bundled CJK font even on devices without Chinese system fonts.
+		var cn:=preload("res://assets/fonts/simhei.ttf")
+		screen_font.fallbacks=[cn]
+		title_font.fallbacks=[cn]
+	theme.default_font=screen_font
+	theme.default_font_size=18
+	menu.theme=theme
+	var bg:=TextureRect.new()
+	bg.texture=preload("res://assets/night_shift.res")
+	bg.expand_mode=TextureRect.EXPAND_IGNORE_SIZE
+	var film:=ShaderMaterial.new()
+	film.shader=preload("res://scripts/title.gdshader")
+	bg.material=film
+	bg.stretch_mode=TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	menu_bg=bg
+	U.put(menu,bg,0,0,menu.size.x,menu.size.y)
+	var mf:=Control.new()
+	mf.name="Frame"
+	mf.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	U.put(menu,mf,0,0,1280,720)
+	menu_frame=mf
+	U.icon(mf,"cross",80,50 if phone else 54,Color("c95143"))
+	U.label(mf,"市 立 第 二 医 院",118,45 if phone else 49,270,36,21 if phone else 17)
+	U.rect(mf,290,54,1,22,Color("d7d4bc66"))
+	U.label(mf,"1993  /  07  /  14",314,45 if phone else 49,240,36,18 if phone else 14,U.MUTED)
+	var title:=U.label(mf,str(ProjectSettings.get_setting("application/config/name")),70,118 if phone else 132,470,130,107)
+	title.add_theme_font_override("font",title_font)
+	title.add_theme_constant_override("outline_size",2)
+	title.add_theme_color_override("font_outline_color",U.PAPER)
+	var seal:=U.panel(mf,409,144 if phone else 156,39,99,Color("9f2b22"))
+	seal.rotation_degrees=3
+	var stamp:=U.label(seal,"值\n班\n录",0,0,39,99,23,U.PAPER,HORIZONTAL_ALIGNMENT_CENTER)
+	stamp.add_theme_font_override("font",title_font)
+	U.rect(mf,84,273 if not phone else 262,56,2,Color("d65340"))
+	U.label(mf,"N I G H T   S H I F T     /     0 3 : 0 0",156,242 if phone else 254,380,40,19 if phone else 15,Color("d5b698"))
+	U.label(mf,"凌晨三点，正门被铁链锁死。\n只有那盏白灯笼，还在往前飘。",84,300 if phone else 310,520,84,23 if phone else 20,Color("d0d4c9"))
+	start_button=U.button(mf,"单人夜班",84,424 if phone else 426,378,72 if phone else 62,true,27 if phone else 23)
+	start_button.name="Start"
+	U.icon(start_button,"play",24,23 if phone else 19)
+	U.icon(start_button,"arrow",329,23 if phone else 19)
+	start_button.pressed.connect(func():
+		if phone and has_save:_continue_saved()
+		else:_begin()
+	)
+	var row_y:=504 if phone else 502
+	var row_h:=64 if phone else 52
+	var multi:=U.button(mf,"多人联机 · 直连",84,row_y,183,row_h,false,19 if phone else 16)
+	multi.name="Multi"
+	multi.pressed.connect(_open_multiplayer)
+	var config:=U.button(mf,"游戏设置",279,row_y,183,row_h,false,20 if phone else 19)
+	config.name="Config"
+	config.pressed.connect(_open_settings)
+	var chapter_btn:=U.button(mf,"第一章 · 住院楼",474,row_y,190,row_h,false,19 if phone else 16)
+	chapter_btn.name="Chapter1"
+	chapter_btn.pressed.connect(_begin_chapter.bind(1))
+	# 有存档时在主按钮下方出现「继续夜班 / 新开一局」，不改变其它按钮位置（兼容模拟器验收坐标）。
+	var cy:=578 if phone else 558
+	var ch:=50 if phone else 40
+	continue_button=U.button(mf,"继续夜班",84,cy,378,ch,false,21 if phone else 17)
+	continue_button.name="Continue"
+	continue_button.visible=false
+	continue_button.pressed.connect(_continue_saved)
+	restart_button=U.button(mf,"新开一局",474,cy,190,ch,false,19 if phone else 16)
+	restart_button.name="Restart"
+	restart_button.visible=false
+	restart_button.pressed.connect(_begin)
+	U.rect(mf,84,638 if phone else 637,1112,1,Color("e4ead136"))
+	U.icon(mf,"audio",84,662 if phone else 657,U.MUTED)
+	U.label(mf,"建议佩戴耳机",119,656 if phone else 652,350,36,18 if phone else 15,U.MUTED)
+	U.label(mf,"序章    /    门诊楼",857,656 if phone else 650,339,36,18 if phone else 16,U.PAPER,HORIZONTAL_ALIGNMENT_RIGHT)
+	settings_panel=_overlay(menu,"Settings")
+	settings_panel.visibility_changed.connect(_menu_focus)
+	if phone:
+		_build_phone_settings()
+	else:
+		_build_desktop_settings()
+	multiplayer_panel=_overlay(menu,"Multiplayer")
+	multiplayer_panel.visibility_changed.connect(_menu_focus)
+	_multiplayer_ui()
+
+func _build_desktop_settings() -> void:
+	var box:=_dialog(settings_panel,"游戏设置","夜班配置",610,690)
+	settings_sfx=CheckButton.new()
+	settings_sfx.text="脚步与互动音效"
+	U.put(box,settings_sfx,40,106,530,46)
+	settings_amb=CheckButton.new()
+	settings_amb.text="环境底噪（通风 / 走廊回响）"
+	U.put(box,settings_amb,40,157,530,46)
+	quality=OptionButton.new()
+	quality.add_item("画质    /    流畅  ·  关闭抗锯齿")
+	quality.add_item("画质    /    平滑  ·  FXAA")
+	quality.add_item("画质    /    均衡  ·  2× 抗锯齿")
+	quality.add_item("画质    /    精细  ·  4× 抗锯齿")
+	quality.add_item("画质    /    高清  ·  8× 抗锯齿")
+	U.put(box,quality,40,210,530,40)
+	vs_fps=OptionButton.new()
+	vs_fps.add_item("帧率    /    30 fps  ·  省电")
+	vs_fps.add_item("帧率    /    45 fps")
+	vs_fps.add_item("帧率    /    60 fps")
+	vs_fps.add_item("帧率    /    不限制  ·  与电脑端一致")
+	U.put(box,vs_fps,40,378,530,40)
+	vs_shadow=OptionButton.new()
+	vs_shadow.add_item("阴影    /    关闭")
+	vs_shadow.add_item("阴影    /    低  ·  1024 硬阴影")
+	vs_shadow.add_item("阴影    /    高  ·  2048 柔化  ·  与电脑端一致")
+	U.put(box,vs_shadow,40,422,530,40)
+	vs_fx=OptionButton.new()
+	vs_fx.add_item("环境光效    /    省电")
+	vs_fx.add_item("环境光效    /    均衡  ·  SSAO")
+	vs_fx.add_item("环境光效    /    全开  ·  SSAO / SSR / 体积雾")
+	U.put(box,vs_fx,40,466,530,40)
+	vs_speed=OptionButton.new()
+	vs_speed.add_item("移动速度  /  慢  ·  适配触屏")
+	vs_speed.add_item("移动速度  /  标准")
+	vs_speed.add_item("移动速度  /  快  ·  与电脑端一致")
+	U.put(box,vs_speed,40,510,530,40)
+	U.label(box,"设置即时生效并自动保存；高画质会增加发热与耗电。\nMobile 渲染器下 SSAO / SSR / 体积雾不生效。",42,556,538,46,13,U.MUTED)
+	sound_slider=HSlider.new()
+	sound_slider.max_value=100
+	sound_slider.step=1
+	var level:=U.label(box,"整体音量",43,257,148,35,17)
+	U.put(box,sound_slider,192,259,376,32)
+	sound_slider.value_changed.connect(func(v):level.text="整体音量  %d%%"%int(v))
+	U.label(box,"左手移动，向外推奔跑；右手滑动转动视角。\n轻触右侧按钮调查、跳跃、下蹲和开关手电。" if phone else "WASD 移动   Shift 奔跑   空格 跳跃   C 下蹲   E / 左键 互动\nF  手电    J  线索板    按住 Tab 使用鼠标    Esc  暂停",42,300,538,70,17,U.MUTED)
+	U.button(box,"取消",40,610,250,51).pressed.connect(settings_panel.hide)
+	U.button(box,"保存设置",308,610,262,51,true).pressed.connect(func():
+		audio.set_gain(sound_slider.value/100.0)
+		audio.set_enabled(settings_sfx.button_pressed)
+		ambient_choice=settings_amb.button_pressed
+		VS.save_cfg(VS.FPS_VALUES[vs_fps.selected],quality.selected,vs_shadow.selected,vs_fx.selected,vs_speed.selected)
+		VS.apply(self)
+		settings_panel.hide()
+	)
+
+func _phone_row(parent:VBoxContainer, caption:String, ctrl:Control, px:int = 21) -> Label:
+	var row:=HBoxContainer.new()
+	row.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	row.custom_minimum_size.y=56
+	row.add_theme_constant_override("separation",12)
+	var lab:=Label.new()
+	lab.text=caption
+	lab.custom_minimum_size.x=212
+	lab.size_flags_vertical=Control.SIZE_SHRINK_CENTER
+	lab.add_theme_font_size_override("font_size",px)
+	lab.add_theme_color_override("font_color",U.PAPER)
+	row.add_child(lab)
+	ctrl.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	ctrl.size_flags_vertical=Control.SIZE_SHRINK_CENTER
+	ctrl.custom_minimum_size.y=48
+	row.add_child(ctrl)
+	var val:=Label.new()
+	val.custom_minimum_size.x=104
+	val.horizontal_alignment=HORIZONTAL_ALIGNMENT_RIGHT
+	val.size_flags_vertical=Control.SIZE_SHRINK_CENTER
+	val.add_theme_font_size_override("font_size",px-2)
+	val.add_theme_color_override("font_color",U.TEAL)
+	row.add_child(val)
+	parent.add_child(row)
+	return val
+
+func _phone_check(parent:VBoxContainer, caption:String) -> Button:
+	# 手机端用整行开关按钮代替系统小图标 CheckButton，命中区 56 逻辑像素且状态一眼可辨。
+	var cb:=U.button(parent,caption+"      关",0,0,500,56,false,21)
+	cb.toggle_mode=true
+	cb.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	cb.add_theme_stylebox_override("pressed",U.style(Color("143b37"),Color("88c9bdcc")))
+	cb.add_theme_stylebox_override("hover_pressed",U.style(Color("194843"),Color("a8d9cd")))
+	cb.add_theme_color_override("font_pressed_color",U.TEAL)
+	cb.toggled.connect(func(on:bool):
+		cb.text=caption+("      ✓ 开" if on else "      关")
+	)
+	return cb
+
+func _phone_option(parent:VBoxContainer, items:Array) -> OptionButton:
+	var ob:=OptionButton.new()
+	for s in items:
+		ob.add_item(str(s))
+	ob.custom_minimum_size.y=58
+	ob.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	ob.add_theme_font_size_override("font_size",19)
+	parent.add_child(ob)
+	return ob
+
+func _build_phone_settings() -> void:
+	# 手机设置页：可滚动 + 大字号/大行高，追加灵敏度、FOV、反转Y、左手模式、震动。
+	var box:=_dialog(settings_panel,"游戏设置","夜班配置",620,690)
+	phone_scroll=ScrollContainer.new()
+	phone_scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	U.put(box,phone_scroll,34,102,552,486)
+	var vb:=VBoxContainer.new()
+	vb.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	vb.add_theme_constant_override("separation",12)
+	phone_scroll.add_child(vb)
+	settings_sfx=_phone_check(vb,"脚步与互动音效")
+	settings_amb=_phone_check(vb,"环境底噪（通风 / 病房嗡鸣）")
+	sound_slider=HSlider.new()
+	sound_slider.max_value=100
+	sound_slider.step=1
+	var vol_val:=_phone_row(vb,"整体音量",sound_slider)
+	sound_slider.value_changed.connect(func(v):
+		if vol_val!=null:vol_val.text="%d%%"%int(v)
+	)
+	quality=OptionButton.new()
+	for s in ["画质 / 流畅 · 0.72× 渲染","画质 / 清晰 · 0.82× 渲染","画质 / 均衡 · 0.90× 渲染","画质 / 精细 · 原生渲染","画质 / 高清 · 原生渲染"]:
+		quality.add_item(s)
+	quality.custom_minimum_size.y=58
+	quality.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	quality.add_theme_font_size_override("font_size",19)
+	vb.add_child(quality)
+	vs_fps=_phone_option(vb,["帧率 / 30 fps · 省电","帧率 / 45 fps","帧率 / 60 fps","帧率 / 不限制"])
+	vs_shadow=_phone_option(vb,["阴影 / 关闭","阴影 / 低 · 1024 硬阴影","阴影 / 高 · 2048 柔化"])
+	vs_fx=_phone_option(vb,["雾效 / 清淡 · 省电","雾效 / 均衡","雾效 / 浓郁"])
+	vs_speed=_phone_option(vb,["移动速度 / 慢 · 适配触屏","移动速度 / 标准","移动速度 / 快"])
+	phone_sens=HSlider.new()
+	phone_sens.min_value=0.5
+	phone_sens.max_value=2.0
+	phone_sens.step=0.05
+	phone_sens.value=1.0
+	phone_sens_val=_phone_row(vb,"视角灵敏度",phone_sens)
+	phone_sens.value_changed.connect(func(v):
+		if phone_sens_val!=null:phone_sens_val.text="%.2f×"%v
+	)
+	phone_fov=HSlider.new()
+	phone_fov.min_value=VS.FOV_MIN
+	phone_fov.max_value=VS.FOV_MAX
+	phone_fov.step=1
+	phone_fov.value=74.0
+	phone_fov_val=_phone_row(vb,"视野 FOV",phone_fov)
+	phone_fov.value_changed.connect(func(v):
+		if phone_fov_val!=null:phone_fov_val.text="%d°"%int(v)
+	)
+	phone_invert=_phone_check(vb,"反转 Y 轴")
+	phone_left=_phone_check(vb,"左手模式（镜像摇杆与按钮）")
+	phone_vibe=_phone_check(vb,"震动反馈（惊吓 / 交互 / 按钮）")
+	var tip:=Label.new()
+	tip.text="设置自动保存，即时生效。手机画质档位决定 3D 渲染分辨率：越低越省电、越不烫。"
+	tip.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	tip.custom_minimum_size=Vector2(500,56)
+	tip.add_theme_font_size_override("font_size",17)
+	tip.add_theme_color_override("font_color",U.MUTED)
+	vb.add_child(tip)
+	U.button(box,"取消",40,612,250,56,false,21).pressed.connect(settings_panel.hide)
+	U.button(box,"保存设置",312,612,262,56,true,21).pressed.connect(func():
+		audio.set_gain(sound_slider.value/100.0)
+		audio.set_enabled(settings_sfx.button_pressed)
+		ambient_choice=settings_amb.button_pressed
+		VS.save_cfg(VS.FPS_VALUES[vs_fps.selected],quality.selected,vs_shadow.selected,vs_fx.selected,vs_speed.selected)
+		VS.save_touch(phone_sens.value,phone_fov.value,phone_invert.button_pressed,phone_left.button_pressed,phone_vibe.button_pressed)
+		VS.apply(self)
+		settings_panel.hide()
+	)
+
+func _multiplayer_ui() -> void:
+	var mb:=_dialog(multiplayer_panel,"多人联机","房间号 / 直连",560,560)
+	room_label=U.label(mb,"未加入房间",40,108,480,48,28,U.PAPER,HORIZONTAL_ALIGNMENT_CENTER)
+	room_status=U.label(mb,"创建房间，或输入队友的 6 位房间号",40,158,480,34,16,U.MUTED,HORIZONTAL_ALIGNMENT_CENTER)
+	U.label(mb,"输入房间号",40,206,300,32,17,U.PAPER)
+	room_input=LineEdit.new()
+	room_input.placeholder_text="6 位数字"
+	room_input.max_length=6
+	U.put(mb,room_input,40,240,300,48)
+	U.button(mb,"加入房间",350,240,170,48).pressed.connect(func():net.call("join_room",room_input.text))
+	U.button(mb,"创建房间",40,300,230,52,true).pressed.connect(func():net.call("host_room"))
+	room_start=U.button(mb,"开始夜班",290,300,230,52,true)
+	room_start.disabled=true
+	room_start.pressed.connect(func():net.call("start_game"))
+	U.rect(mb,40,364,480,1,Color("d2e9db38"))
+	direct_hint=U.label(mb,"直连  ·  不需要电脑服务",40,374,480,30,16,U.TEAL)
+	direct_input=LineEdit.new()
+	direct_input.placeholder_text="房主 IP，例如 10.105.83.187"
+	U.put(mb,direct_input,40,408,340,48)
+	U.button(mb,"直连加入",390,408,130,48).pressed.connect(func():net.call("join_direct",direct_input.text))
+	U.button(mb,"创建直连房间",40,470,230,52,true).pressed.connect(func():net.call("host_direct"))
+	U.button(mb,"返回主菜单",290,470,230,52).pressed.connect(func():
+		net.call("close")
+		_net_members("",[],false)
+		multiplayer_panel.hide()
+	)
+
+func _build_lobby() -> void:
+	# 建房/加入后的「夜班值班室」等候页：成员槽位 + 房主统一开始。
+	lobby_panel=_overlay(menu,"Lobby")
+	lobby_panel.visibility_changed.connect(_menu_focus)
+	var b:=_dialog(lobby_panel,"夜班值班室","等待交接班",600,560)
+	lobby_code=U.label(b,"房间  ------",40,112,520,54,29,U.PAPER,HORIZONTAL_ALIGNMENT_CENTER)
+	lobby_hint=U.label(b,"",40,166,520,32,15,U.MUTED,HORIZONTAL_ALIGNMENT_CENTER)
+	lobby_slots.clear()
+	for i in range(4):
+		var row:=U.panel(b,40,206+i*58,520,50,Color("0c181ad9"))
+		U.rect(row,0,0,4,50,U.RED if i==0 else Color("88c9bd88"))
+		var s:=U.label(row,"值班员 %02d      等待加入…"%(i+1),22,4,470,42,18,U.MUTED)
+		lobby_slots.append(s)
+	lobby_status=U.label(b,"",40,448,520,34,15,U.MUTED,HORIZONTAL_ALIGNMENT_CENTER)
+	lobby_start=U.button(b,"统一开始夜班",40,490,300,52,true)
+	lobby_start.disabled=true
+	lobby_start.pressed.connect(func():net.call("start_game"))
+	U.button(b,"离开房间",350,490,210,52).pressed.connect(func():
+		net.call("close")
+		lobby_panel.hide()
+		multiplayer_panel.show()
+	)
+
+
+func _refresh_lobby(code:String,ids:Array,host:bool)->void:
+	if lobby_panel==null:return
+	var addr:String=str(net.get("direct_addr"))
+	lobby_code.text=("房间号   "+code) if code!="" else ("直连地址   "+addr)
+	lobby_hint.text="把房间号给队友，在同一 WiFi 下输入即可加入" if code!="" else "把上面的 IP 给队友，在「直连加入」里输入即可加入"
+	var myid:int=int(net.get("my_id"))
+	for i in range(4):
+		var s:Label=lobby_slots[i]
+		if i<ids.size():
+			var id:int=int(ids[i])
+			var tag:String="已加入"
+			if id==myid:tag="你 · 房主" if host else "你"
+			elif id==1:tag="房主"
+			s.text="值班员 %02d      %s" % [i+1,tag]
+			s.add_theme_color_override("font_color",U.TEAL if id==myid else U.PAPER)
+		else:
+			s.text="值班员 %02d      等待加入…"%(i+1)
+			s.add_theme_color_override("font_color",U.MUTED)
+	lobby_status.text="%d / 4 人   ·   %s" % [ids.size(),"房主可统一开始夜班" if host else "等待房主开始夜班"]
+	lobby_start.disabled=not host
+
+
+func _loading_step(percent:int, text:String)->void:
+	if phone:preload("res://scripts/models.gd").pump_mobile()
+	loading.stage(float(percent)*0.01, text+"…")
+	print("[NightWard] ",Time.get_ticks_msec()," ms | ",percent,"% ",text)
+	await get_tree().process_frame
+
+func _enter_with_loading(chapter_index:=0, restore:Dictionary={})->void:
+	if loading_busy:return
+	loading_busy=true
+	if "--no-loading" in OS.get_cmdline_user_args():
+		start_game(chapter_index,Callable(),restore)
+		loading_busy=false
+		return
+	loading.begin()
+	loading.set_place("住院楼" if chapter_index == 1 else "门诊楼")
+	loading.stage(0.10,"正在核对值班表…")
+	if phone and not worlds.has(chapter_index):
+		preload("res://scripts/models.gd").prepare_mobile(chapter_index)
+	if phone:await get_tree().process_frame
+	else:await get_tree().create_timer(0.14).timeout
+	# 首次进入时按实际建模步骤让出帧，而不是先等固定时间再阻塞整帧。
+	if phone and not worlds.has(chapter_index):
+		await start_game(chapter_index,_loading_step,restore)
+	else:
+		loading.stage(0.68,"登记病历与值班日志…")
+		start_game(chapter_index,Callable(),restore)
+	await loading.finish()
+	loading_busy=false
+	print("[NightWard] ",Time.get_ticks_msec()," ms | hospital ready")
+
+func _begin()->void:
+	if loading_busy or settings_panel.visible or multiplayer_panel.visible or (lobby_panel!=null and lobby_panel.visible) or start_button.disabled:return
+	# 单人入口不依赖网络初始化，也不关闭引擎的默认离线 peer。
+	if is_instance_valid(net) and net.is_inside_tree() and net.get("active"):
+		net.call("close")
+	_clear_save()
+	start_button.disabled=true
+	start_button.text="正在进入门诊楼…"
+	await _enter_with_loading(0)
+	start_button.text="开始夜班 · 门诊楼" if phone else "单人夜班"
+	start_button.disabled=false
+
+func _begin_chapter(idx:int)->void:
+	# 从主菜单直接进入第一章（住院楼）；与序章共用加载页与世界接口。
+	if loading_busy or settings_panel.visible or multiplayer_panel.visible or (lobby_panel!=null and lobby_panel.visible) or start_button.disabled:return
+	if is_instance_valid(net) and net.is_inside_tree() and net.get("active"):
+		net.call("close")
+	_clear_save()
+	start_button.disabled=true
+	await _enter_with_loading(idx)
+	start_button.disabled=false
+
+func _continue_saved()->void:
+	if loading_busy or settings_panel.visible or multiplayer_panel.visible or (lobby_panel!=null and lobby_panel.visible) or start_button.disabled:return
+	var d:=_read_save()
+	if d.is_empty():
+		_refresh_continue()
+		return
+	if is_instance_valid(net) and net.is_inside_tree() and net.get("active"):
+		net.call("close")
+	var ch:int=clampi(int(d.get("chapter",0)),0,1)
+	start_button.disabled=true
+	await _enter_with_loading(ch,d)
+	start_button.disabled=false
+
+func _overlay(parent:Control,id:String)->Control:
+	var screen:=Control.new()
+	screen.name=id
+	U.put(parent,screen,0,0,parent.size.x,parent.size.y)
+	var veil:=U.rect(screen,0,0,parent.size.x,parent.size.y,Color("02090bd1"))
+	veil.mouse_filter=Control.MOUSE_FILTER_STOP
+	screen.hide()
+	_overlays.append(screen)
+	return screen
+
+func _dialog(parent:Control,title:String,tag:String,w:int,h:int)->Panel:
+	var p:=U.panel(parent,(parent.size.x-w)*0.5,(parent.size.y-h)*0.5,w,h)
+	U.rect(p,0,0,w,4,U.RED)
+	U.label(p,title,40,26,w-205,50,30)
+	var caption:=U.label(p,tag,w-230,31,190,46,16,U.TEAL,HORIZONTAL_ALIGNMENT_RIGHT)
+	caption.name="Caption"
+	U.rect(p,40,92,w-80,1,Color("d2e9db38"))
+	return p
+
+func _menu_focus()->void:
+	# 遮罩下的菜单不接收键盘焦点。
+	if not menu.visible or multiplayer_panel==null:return
+	var blocked:=settings_panel.visible or multiplayer_panel.visible or (lobby_panel!=null and lobby_panel.visible)
+	for item in [start_button,menu_frame.get_node("Config"),menu_frame.get_node("Multi")]:
+		item.focus_mode=Control.FOCUS_NONE if blocked else Control.FOCUS_ALL
+
+func _open_settings() -> void:
+	if multiplayer_panel.visible or (lobby_panel!=null and lobby_panel.visible) or start_button.disabled:return
+	sound_slider.value=round(audio.gain*100)
+	settings_sfx.button_pressed=audio.is_enabled()
+	settings_amb.button_pressed=ambient_choice
+	VS.load_cfg()
+	quality.selected=VS.aa
+	vs_fps.selected=maxi(0,VS.FPS_VALUES.find(VS.fps))
+	vs_shadow.selected=VS.shadow
+	vs_fx.selected=VS.fx
+	vs_speed.selected=VS.speed
+	if phone_mobile_controls_ready():
+		phone_sens.value=VS.look_sens
+		phone_fov.value=VS.fov
+		phone_invert.button_pressed=VS.invert_y
+		phone_left.button_pressed=VS.left_handed
+		phone_vibe.button_pressed=VS.vibration
+	settings_panel.show()
+
+func phone_mobile_controls_ready()->bool:
+	return phone_sens!=null and phone_fov!=null and phone_invert!=null and phone_left!=null and phone_vibe!=null
+
+func _open_multiplayer() -> void:
+	if not is_instance_valid(net) or not net.is_node_ready():return
+	if not settings_panel.visible and not (lobby_panel!=null and lobby_panel.visible) and not start_button.disabled:
+		multiplayer_panel.show()
+		if direct_hint!=null:
+			direct_hint.text="直连  ·  不需要电脑服务  ·  本机 %s / v%d" % [str(net.call("local_ip")),int(net.call("_local_version"))]
+		net.call("_members")
+
+func _build_hud() -> void:
+	var vp:=get_viewport_rect().size
+	var ui_full:=Control.new()
+	ui_full.name="UI"
+	ui_full.theme=menu.theme
+	ui_full.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	hud.add_child(ui_full)
+	_full(ui_full)
+	var ui:=Control.new()
+	ui.name="Frame"
+	ui.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	U.put(ui_full,ui,0,0,1280,720)
+	ui_frame=ui
+	watch.build(ui,self)
+	if phone:
+		deck=Deck.new()
+		deck.mount(ui,self)
+	U.icon(ui,"target",628,348)
+	focus_ring=Control.new()
+	focus_ring.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	ui.add_child(focus_ring)
+	focus_ring.draw.connect(func():
+		for i in 4:
+			var angle:=i*PI*0.5
+			focus_ring.draw_arc(Vector2.ZERO,10.0,angle+0.27,angle+1.31,12,Color("ffc973"),1.7,true)
+	)
+	focus_ring.hide()
+	subtitle_bg=U.panel(ui,0,0,30,52 if phone else 44,Color("091416db"))
+	subtitle_bg.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	subtitle=U.label(subtitle_bg,"",0,0,30,52 if phone else 44,22 if phone else 18,U.PAPER,HORIZONTAL_ALIGNMENT_CENTER)
+	subtitle_bg.hide()
+	var prompt_h:=54 if phone else 44
+	prompt_bg=U.panel(ui,0,0,30,prompt_h,Color("071216e6"))
+	prompt_bg.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	if phone:U.icon(prompt_bg,"arrow",14,15,U.TEAL)
+	else:U.keycap(prompt_bg,"E",12,10)
+	prompt_label=U.label(prompt_bg,"",56 if phone else 51,0,30,prompt_h,22 if phone else 17)
+	prompt_bg.hide();focus_ring.hide()
+	flash_rect=U.rect(ui_full,0,0,vp.x,vp.y,Color(0.75,0.04,0.03,0))
+	flash_rect.name="Flash"
+	doc_panel=_overlay(ui_full,"DocPanel")
+	var dp:=_paper(doc_panel,"门诊档案    /    阅读记录",790,534)
+	doc_title=U.label(dp,"",48,82 if phone else 88,696,66 if phone else 62,38 if phone else 32,Color("812d23"))
+	doc_title.add_theme_font_override("font",title_font)
+	doc_title.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	doc_body=RichTextLabel.new()
+	U.put(dp,doc_body,48,166 if phone else 171,694,262 if phone else 246)
+	doc_body.add_theme_font_size_override("normal_font_size",26 if phone else 21)
+	doc_body.add_theme_constant_override("line_separation",11 if phone else 9)
+	doc_body.add_theme_color_override("default_color",U.INK)
+	U.button(dp,"收起" if phone else "收起    E / Esc",510,444 if phone else 448,230,62 if phone else 50,true,23 if phone else 19).pressed.connect(_close_doc)
+	journal_panel=_overlay(ui_full,"Journal")
+	var jp:=_paper(journal_panel,"线索板    /    夜班记录",882,596)
+	var scroll:=ScrollContainer.new()
+	scroll.name="Scroll"
+	scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	U.put(jp,scroll,46,105,790,375)
+	var list:=VBoxContainer.new()
+	list.name="List"
+	list.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	list.add_theme_constant_override("separation",16)
+	scroll.add_child(list)
+	U.label(jp,"按收集时间倒序排列",48,508,420,50,20 if phone else 16,Color("695f4e"))
+	U.button(jp,"返回医院" if phone else "返回医院    J / Esc",585,506,248,60 if phone else 50,true,23 if phone else 19).pressed.connect(_close_journal)
+	pause_panel=_overlay(ui_full,"Pause")
+	var pb:=_dialog(pause_panel,"夜班暂停","",478,390 if phone else 354)
+	watch.paused_clock=pb.get_node("Caption")
+	if phone:
+		U.button(pb,"继续游戏",40,110,398,64,true,25).pressed.connect(_resume)
+		U.button(pb,"返回主菜单",40,190,398,60,false,23).pressed.connect(back_to_menu)
+		pause_help=U.button(pb,"操作说明",40,258,398,54,false,22)
+		pause_help.pressed.connect(func():
+			pause_panel.hide()
+			_resume()
+			if deck!=null and deck.has_method("show_onboarding"):deck.show_onboarding()
+		)
+		U.label(pb,"进度已自动保存，可随时回主菜单继续夜班。",40,318,398,44,18,U.MUTED,HORIZONTAL_ALIGNMENT_CENTER)
+	else:
+		U.button(pb,"继续游戏    Esc",40,121,398,54,true,19).pressed.connect(_resume)
+		U.button(pb,"返回主菜单",40,191,398,51).pressed.connect(back_to_menu)
+		U.label(pb,"进度已自动保存，可随时回主菜单继续夜班。",40,261,398,45,16,U.MUTED,HORIZONTAL_ALIGNMENT_CENTER)
+	# 贴脸突脸层：盖在所有 HUD 与档案面板之上，平时完全不绘制。
+	scare_shade=U.rect(ui_full,0,0,vp.x,vp.y,Color(0,0,0,0))
+	scare_shade.name="ScareShade"
+	scare_shade.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	scare_face=TextureRect.new()
+	scare_face.name="ScareFace"
+	U.put(ui_full,scare_face,0,0,vp.x,vp.y)
+	face_textures=[load("res://assets/scare/face_ghost.jpg"),load("res://assets/scare/face_ward.jpg"),load("res://assets/scare/face_vhs.jpg")]
+	scare_face.texture=face_textures[0]
+	scare_face.expand_mode=TextureRect.EXPAND_IGNORE_SIZE
+	scare_face.stretch_mode=TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	scare_face.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	scare_face.pivot_offset=vp*0.5
+	scare_face.modulate=Color(1,1,1,1)
+	scare_face.hide()
+
+func _paper(parent:Control,heading:String,w:int,h:int)->Panel:
+	var p:=U.panel(parent,(parent.size.x-w)*0.5,(parent.size.y-h)*0.5,w,h,Color("e6ddc5"))
+	p.name="Panel"
+	U.rect(p,0,0,8,h,Color("8e3027"))
+	U.icon(p,"cross",48,36,U.RED)
+	U.label(p,heading,87,23,480,48,25 if phone else 21,U.INK)
+	U.label(p,"市立第二医院    ·    1993",w-322,23,273,48,19 if phone else 16,Color("706350"),HORIZONTAL_ALIGNMENT_RIGHT)
+	U.rect(p,48,81,w-96,2,Color("8e3027"))
+	U.rect(p,48,h-106,w-96,1,Color("89795e80"))
+	return p
+
+func _pause()->void:
+	if not in_game or doc_panel.visible or journal_panel.visible:return
+	_save_now()
+	audio.set_ambient(false)
+	audio.stop_voice()
+	pause_panel.show()
+	prompt_bg.hide();focus_ring.hide()
+	if phone:deck.release_all()
+	player.input_enabled=false
+	player.release_mouse()
+	world.process_mode=Node.PROCESS_MODE_DISABLED
+
+func _resume()->void:
+	audio.set_ambient(ambient_choice)
+	pause_panel.hide()
+	world.process_mode=Node.PROCESS_MODE_INHERIT
+	player.input_enabled=true
+	player.mouse_capture()
+
+func _flash_state(on:bool)->void:
+	watch.flash(on,flash_icon)
+
+func _process(delta:float)->void:
+	# 时间仅由游玩时间推进，暂停、阅读和线索板不会消耗夜班时间。
+	if in_game and player!=null and player.input_enabled:
+		watch.tick(delta,world)
+	# 自动保存：游玩中每 2.5s 一次（拿取/阅读时也会立刻存），切后台/暂停时再存一次。
+	if in_game and player!=null and world!=null and world.staged.is_empty() and not pause_panel.visible:
+		_save_accum+=delta
+		if _save_accum>=2.5:
+			_save_accum=0.0
+			_save_now()
+	# 手机端每 5 秒向 logcat 输出帧时间分位数 + draw call（--benchmark 时解除 30fps 上限）。
+	if phone and in_game:
+		perf_t += delta
+		perf_frames.append(delta*1000.0)
+		if perf_t >= 5.0:
+			perf_t = 0.0
+			_log_perf()
+	if net!=null and bool(net.get("active")) and in_game and player!=null:
+		pose_timer-=delta
+		if pose_timer<=0.0:
+			pose_timer=0.1
+			net.call("send_pose",player.global_position,player.yaw,player.pitch,player.flash_on,player.crouching)
+
+func _log_perf()->void:
+	var n:=perf_frames.size()
+	if n<=0:return
+	var arr:Array=perf_frames.duplicate()
+	arr.sort()
+	var total:=0.0
+	for v in arr:total+=float(v)
+	var avg:=total/float(n)
+	var p50:=float(arr[clampi(int(n*0.50),0,n-1)])
+	var p95:=float(arr[clampi(int(n*0.95),0,n-1)])
+	var p99:=float(arr[clampi(int(n*0.99),0,n-1)])
+	var worst:=float(arr[n-1])
+	var draws:=int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME))
+	var prims:=int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))
+	print("[PERF] fps=%.1f avg_ms=%.2f p50=%.2f p95=%.2f p99=%.2f max=%.1f draw_calls=%d primitives=%d frames=%d chapter=%d" % [
+		1000.0/maxf(avg,0.001),avg,p50,p95,p99,worst,draws,prims,n,chapter])
+	perf_frames.clear()
+
+# ========================= 房间号联机（2-4 人合作） =========================
+const NetScript=preload("res://scripts/net_session.gd")
+const BNet=preload("res://scripts/builder.gd")
+
+func _init_net()->void:
+	if not is_inside_tree():return
+	net=NetScript.get_session(get_tree())
+	if not is_instance_valid(net) or not net.is_inside_tree():
+		net=null
+		return
+	net.set("on_interact",Callable(self,"_net_interact"))
+	net.set("on_pose",Callable(self,"_net_pose"))
+	net.set("on_event",Callable(self,"_net_event"))
+	net.set("on_members",Callable(self,"_net_members"))
+	net.set("on_room",Callable(self,"_net_room"))
+	var ua:=OS.get_cmdline_user_args()
+	if "--net-host" in ua:
+		net.call("host_room")
+	elif "--net-join" in ua:
+		var i:=ua.find("--net-join")
+		if i+1<ua.size():net.call("join_room",ua[i+1])
+
+func _remote_avatar(id:int)->Node3D:
+	if remote_players.has(id):return remote_players[id]
+	var n:=Node3D.new()
+	n.name="Peer%d"%id
+	world_root.add_child(n)
+	var mat:=BNet.m("peer",Color(0.40,0.45,0.43),0.9)
+	BNet.cyl(n,0.21,1.04,Vector3(0,0.62,0),mat,10)
+	BNet.sph(n,0.18,Vector3(0,1.30,0),mat)
+	var lamp:=BNet.spot(n,Vector3(0,1.24,-0.10),Vector3(0,1.10,-6.0),Color(1.0,0.92,0.78),3.0,34.0,18.0)
+	lamp.name="Torch"
+	lamp.visible=false
+	remote_players[id]=n
+	return n
+
+var pending_interactions:Array[Array]=[]
+func _net_interact(sender:int,p:Vector3,d:Vector3,e:float)->void:
+	if loading_busy and not in_game:
+		# 联机时，先加载完的队友可能已经捡取钥匙，待交互表完整后再应用。
+		if pending_interactions.size()<128:pending_interactions.append([sender,p,d,e])
+		return
+	if world==null:return
+	remote_event_sender=sender
+	remote_event_ms=Time.get_ticks_msec()
+	net_remote_event=(sender!=int(net.get("my_id")))
+	world.interact(p,d,e)
+	net_remote_event=false
+
+func _net_pose(sender:int,p:Vector3,yaw:float,pitch:float,flash:bool,crouch:bool,remove:bool)->void:
+	if sender==int(net.get("my_id")):return
+	if remove:
+		if remote_players.has(sender):
+			remote_players[sender].queue_free()
+			remote_players.erase(sender)
+		return
+	var n:=_remote_avatar(sender)
+	n.global_position=p
+	n.rotation.y=yaw
+	var t:=n.get_node_or_null("Torch") as SpotLight3D
+	if t!=null:t.visible=flash
+
+func _net_event(sender:int,kind:String,text:String)->void:
+	if kind=="start":
+		if lobby_panel!=null:lobby_panel.hide()
+		_enter_with_loading()
+	elif kind=="scare" or kind=="subtitle":
+		if text!="":_show_subtitle(text)
+
+func _net_members(code:String,ids:Array,host:bool)->void:
+	var direct:bool = str(net.get("mode"))=="direct" and bool(net.get("active"))
+	var addr:String = str(net.get("direct_addr"))
+	if room_label!=null:
+		if code!="":room_label.text="房间   "+code
+		elif direct:room_label.text="直连   "+addr
+		else:room_label.text="未加入房间"
+	if room_status!=null:
+		if code!="":room_status.text="夜班值班中  %d/4 人"%ids.size()
+		elif direct:room_status.text="让队友输入本机 IP：%s  ·  %d/4 人" % [addr,ids.size()]
+		else:room_status.text="创建房间，或输入队友的 6 位房间号"
+	if room_start!=null:
+		room_start.disabled=not (host and (code!="" or direct))
+	# 有成员 = 已建房/已加入，自动切到值班室等候页；离开则退回联机面板。
+	if lobby_panel!=null:
+		if ids.size()>0:
+			_refresh_lobby(code,ids,host)
+			if not lobby_panel.visible:
+				lobby_panel.show()
+				multiplayer_panel.hide()
+		elif lobby_panel.visible:
+			lobby_panel.hide()
+
+func _net_room(msg:String)->void:
+	if room_status!=null:room_status.text=msg
+	if lobby_panel!=null and lobby_panel.visible and lobby_status!=null:
+		lobby_status.text=msg
+
+func start_game(mode: int, progress:=Callable(), restore:Dictionary={}) -> void:
+	if phone:deck.release_all()
+	current_session+=1
+	menu.visible = false
+	settings_panel.visible = false
+	multiplayer_panel.visible = false
+	hud.visible = true
+	doc_panel.visible = false
+	journal_panel.visible = false
+	audio.set_ambient(ambient_choice)
+	pause_panel.hide()
+	prompt_bg.hide();focus_ring.hide()
+
+	# 章节世界缓存：两个章节各自只构建一次；切章时隐藏旧世界、停掉其 _process。
+	# 返回同一章不会重建；切到另一章再切回来也无需重走 45s 级构建。
+	for k in worlds:
+		var oldw=worlds[k]
+		if is_instance_valid(oldw):
+			oldw.visible=false
+			oldw.process_mode=Node.PROCESS_MODE_DISABLED
+	if world != null and chapter != mode:
+		# 切换章节：拆掉第一人称手部层与玩家，旧世界保留在缓存里。
+		if player != null:
+			player.get_parent().remove_child(player)
+			player.queue_free()
+			player = null
+		if hands_rect != null and is_instance_valid(hands_rect):
+			hands_rect.queue_free()
+			hands_rect = null
+		if phone:
+			# 手机内存优先：切章时释放旧章节，只保留当前世界；存档会保存线进度。
+			var old_ch:=chapter
+			if worlds.has(old_ch):
+				var ow=worlds[old_ch]
+				if ow!=null and is_instance_valid(ow):ow.queue_free()
+				worlds.erase(old_ch)
+	chapter = mode
+	if not worlds.has(mode):
+		var nw:Node3D = Chapter2World.new() if chapter == 1 else Chapter1World.new()
+		if phone and progress.is_valid():nw.visible=false
+		nw.process_mode=Node.PROCESS_MODE_DISABLED
+		world_root.add_child(nw)
+		await nw.setup(audio, {
+			"doc": _on_doc,
+			"prompt": _on_prompt,
+			"scare": _on_scare,
+			"clear": _on_clear,
+			"narrate": _on_narrate,
+			"observe": _on_observe
+		}, progress)
+		worlds[mode]=nw
+	world=worlds[mode]
+	world.visible=true
+	if player == null:
+		if progress.is_valid():await progress.call(92,"准备随身物品")
+		player = PlayerController.new()
+		var cam := Camera3D.new()
+		cam.name = "Camera3D"
+		cam.fov = VS.fov
+		if phone:cam.far=60.0
+		cam.near = 0.06
+		var sl := SpotLight3D.new()
+		sl.name = "SpotLight3D"
+		sl.light_color = Color(1.0, 0.92, 0.78)
+		sl.light_energy = 5.0
+		sl.spot_angle = 37.0
+		sl.spot_range = 30.0
+		cam.add_child(sl)
+		player.add_child(cam)
+		world_root.add_child(player)
+		player.setup(world, audio)
+		var hands := TextureRect.new()
+		hands.texture = player.hand_view.get_texture()
+		hands.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		hands.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		hud.get_node("UI").add_child(hands)
+		hud.get_node("UI").move_child(hands,0)
+		_full(hands)
+		hands_rect = hands
+		player.flash_changed.connect(_flash_state)
+		if progress.is_valid():
+			player.input_enabled=false
+			await progress.call(96,"开启住院楼照明" if chapter == 1 else "开启门诊楼照明")
+	world.reset_game()
+	_narrate_queue.clear()
+	narrated_ids.clear()
+	journal_entries.clear()
+	clue_label.text="线索 00"
+	player.set_flash(false)
+	player.spawn(world.spawn_pos, world.spawn_yaw)
+	if not restore.is_empty():
+		_apply_restore(restore)
+	watch.reset(world)
+	if not restore.is_empty():
+		watch.time_of_day=clampf(float(restore.get("time_of_day",watch.time_of_day)),0.0,86399.0)
+		watch.last_second=-1
+		watch.last_state=-1
+		watch.tick(0,world)
+		clue_label.text="线索 %02d"%journal_entries.size()
+	_update_journal()
+	player.input_enabled = true
+	in_game = true
+	world.process_mode=Node.PROCESS_MODE_INHERIT
+	if not restore.is_empty():
+		_update_location()
+	for args in pending_interactions:
+		_net_interact.callv(args)
+	pending_interactions.clear()
+	last_room_cell=Vector2i(-1,-1)
+	_update_location()
+	_last_vp=Vector2.ZERO
+	_layout()
+	VS.apply(self)
+	_show_subtitle("左摇杆移动 · 右侧滑动看 · 手电/调查在右下，⋯ 展开更多" if phone else "空格  跳跃    /    E  调查    /    按住 Tab 使用鼠标")
+
+func back_to_menu() -> void:
+	_save_now()
+	_narrate_queue.clear()
+	audio.stop_actions()
+	audio.stop_voice()
+	if lobby_panel!=null:lobby_panel.hide()
+	current_session+=1
+	pause_panel.hide()
+	if world!=null:
+		world.process_mode=Node.PROCESS_MODE_DISABLED
+		world.visible=false
+	in_game = false
+	flash_rect.color.a=0
+	if player != null:
+		if phone:deck.release_all()
+		player.input_enabled = false
+		player.release_mouse()
+	audio.set_ambient(false)
+	hud.visible = false
+	menu.visible = true
+	_refresh_continue()
+
+# ========================= 自动存档 / 继续夜班 =========================
+func _world_snapshot()->Dictionary:
+	if world==null or player==null or not in_game:return {}
+	if not world.staged.is_empty():return {}
+	if not world.has_method("export_state"):return {}
+	return {
+		"version":SAVE_VERSION,
+		"chapter":chapter,
+		"pos":[player.global_position.x,player.global_position.z],
+		"yaw":player.yaw,"pitch":player.pitch,
+		"journal_entries":journal_entries.duplicate(true),
+		"world":world.export_state(),
+		"time_of_day":watch.time_of_day
+	}
+
+func _save_now()->void:
+	var d:=_world_snapshot()
+	if d.is_empty():return
+	var f:=FileAccess.open(SAVE_PATH,FileAccess.WRITE)
+	if f==null:return
+	f.store_string(JSON.stringify(d))
+	f.close()
+	has_save=true
+
+func _read_save()->Dictionary:
+	if not FileAccess.file_exists(SAVE_PATH):return {}
+	var f:=FileAccess.open(SAVE_PATH,FileAccess.READ)
+	if f==null:return {}
+	var txt:=f.get_as_text()
+	f.close()
+	var parsed=JSON.parse_string(txt)
+	if parsed is Dictionary:
+		var d:Dictionary=parsed
+		if int(d.get("version",0))==SAVE_VERSION and d.has("world"):
+			return d
+	return {}
+
+func _clear_save()->void:
+	if FileAccess.file_exists(SAVE_PATH):
+		var dir:=DirAccess.open("user://")
+		if dir!=null:dir.remove("nightward_save.json")
+	has_save=false
+	if continue_button!=null:continue_button.visible=false
+	if restart_button!=null:restart_button.visible=false
+
+func _refresh_continue()->void:
+	if continue_button==null:return
+	var d:=_read_save()
+	has_save=not d.is_empty()
+	continue_button.visible=has_save
+	if restart_button!=null:restart_button.visible=has_save
+	if phone:
+		continue_button.hide()
+		start_button.text="开始夜班 · 门诊楼"
+		if has_save:
+			start_button.text="继续夜班 · "+("住院楼" if int(d.get("chapter",0))==1 else "门诊楼")
+		if restart_button!=null:
+			restart_button.position.x=84
+			restart_button.text="重开序章"
+		return
+	if has_save:
+		var ch:=clampi(int(d.get("chapter",0)),0,1)
+		continue_button.text="继续夜班 · "+("第一章 住院楼" if ch==1 else "序章 门诊楼")
+
+func _apply_restore(d:Dictionary)->void:
+	var wstate:Dictionary=d.get("world",{})
+	if not wstate.is_empty() and world.has_method("import_state"):
+		world.import_state(wstate)
+	if world.has_method("skip_intro"):
+		world.skip_intro()
+	journal_entries.clear()
+	var je=d.get("journal_entries",[])
+	if je is Array:
+		for e in je:
+			if e is Dictionary:
+				journal_entries.append({"title":str(e.get("title","")),"text":str(e.get("text",""))})
+	var pp=d.get("pos",[])
+	if pp is Array and pp.size()>=2:
+		var px:=float(pp[0]); var pz:=float(pp[1])
+		if not world.is_blocked(px,pz):
+			player.global_position=Vector3(px,0.0,pz)
+	player.yaw=float(d.get("yaw",world.spawn_yaw))
+	player.pitch=clampf(float(d.get("pitch",0.0)),-1.25,1.25)
+	if player.camera!=null:
+		player.camera.rotation=Vector3(player.pitch,player.yaw,0.0)
+	_update_journal()
+
+func _on_doc(title: String, text: String) -> void:
+	if net_remote_event:
+		if title=="双锁 · 封存病案" or title.ends_with(" · 锁着"):return
+		journal_entries.append({"title": title, "text": text})
+		clue_label.text = "线索 %02d" % journal_entries.size()
+		_update_journal()
+		return
+	watch.tick(0,world)
+	prompt_bg.hide();focus_ring.hide()
+	doc_title.text = title
+	doc_body.text = text
+	doc_body.scroll_to_line(0)
+	doc_panel.visible = true
+	if player != null:
+		if phone:deck.release_all()
+		player.input_enabled = false
+		player.release_mouse()
+	if title=="双锁 · 封存病案" or title.ends_with(" · 锁着"):return
+	journal_entries.append({"title": title, "text": text})
+	clue_label.text = "线索 %02d" % journal_entries.size()
+	_update_journal()
+	_save_now()
+
+func _close_doc() -> void:
+	doc_panel.visible = false
+	if in_game and player != null:
+		player.input_enabled = true
+		player.mouse_capture()
+	_drain_narrate()
+
+func _open_journal() -> void:
+	if pause_panel.visible or doc_panel.visible or not world.staged.is_empty():return
+	prompt_bg.hide();focus_ring.hide()
+	journal_panel.visible = true
+	journal_panel.get_node("Panel/Scroll").scroll_vertical=0
+	if player != null:
+		if phone:deck.release_all()
+		player.input_enabled = false
+		player.release_mouse()
+
+func _close_journal() -> void:
+	journal_panel.visible = false
+	if in_game and player != null:
+		player.input_enabled = true
+		player.mouse_capture()
+
+func _update_location()->void:
+	var c:Vector2i=world.cell_of(player.global_position.x,player.global_position.z)
+	if c==last_room_cell:return
+	last_room_cell=c
+	chapter_label.text=world.region_of(c)
+
+func _on_prompt(t: String) -> void:
+	if net_remote_event:return
+	_update_location()
+	if t.is_empty():
+		prompt_bg.hide();focus_ring.hide()
+		return
+	var cam:Camera3D=player.camera
+	var screen:=cam.unproject_position(world.aim_point)
+	focus_ring.visible=not cam.is_position_behind(world.aim_point) and Rect2(18,82,1244,603).has_point(screen)
+	focus_ring.position=screen
+	var row:=126.0 if focus_ring.visible and screen.y>488 and screen.y<614 else 538.0
+	var pfs:=22 if phone else 17
+	var phgt:=54 if phone else 44
+	if prompt_bg.visible and prompt_label.text==t:
+		prompt_bg.position.y=row-8.0 if phone else row
+		return
+	prompt_label.add_theme_color_override("font_color",Color("ffcc89") if t.begins_with("已锁") else U.PAPER)
+	prompt_label.text=t
+	var w:=ceilf(screen_font.get_string_size(t,HORIZONTAL_ALIGNMENT_LEFT,-1,pfs).x)+8
+	prompt_label.size.x=w
+	prompt_bg.size=Vector2(w+(72 if phone else 68),phgt)
+	prompt_bg.position=Vector2(roundf((1280-w-(72 if phone else 68))/2),row-8.0 if phone else row)
+	prompt_bg.show()
+
+func _on_scare(msg: String) -> void:
+	if not in_game:return
+	var remote_sender: bool = remote_event_sender>=0 and remote_event_sender!=int(net.get("my_id")) and Time.get_ticks_msec()-remote_event_ms<1600
+	if net_remote_event or remote_sender:
+		if msg!="":_show_subtitle(msg)
+		return
+	var tw := create_tween()
+	tw.tween_property(flash_rect, "color:a", 0.75, 0.05)
+	tw.tween_property(flash_rect, "color:a", 0.0, 0.22)
+	_face_slam()
+	if msg != "":
+		_show_subtitle(msg)
+
+# 贴脸全屏鬼脸：瞬时怼到镜头前，抖四下后猛然撤走；配独立尖叫 stinger 与手机震动。
+func _face_slam() -> void:
+	var now := Time.get_ticks_msec()
+	if now - last_face_ms < 2600: return
+	last_face_ms = now
+	face_index = (face_index + 1) % face_textures.size()
+	scare_face.texture = face_textures[face_index]
+	audio.scream()
+	VS.haptic(90)
+	if face_tween != null and face_tween.is_valid(): face_tween.kill()
+	scare_shade.color = Color(0, 0, 0, 0.90)
+	scare_face.show()
+	scare_face.position = Vector2.ZERO
+	scare_face.rotation = 0.0
+	scare_face.scale = Vector2(1.30, 1.30)
+	scare_face.modulate = Color(1.0, 0.96, 0.94, 1.0)
+	var tw := create_tween()
+	face_tween = tw
+	tw.tween_property(scare_face, "scale", Vector2(1.04, 1.04), 0.10).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	for i in 4:
+		tw.tween_callback(_face_jolt)
+		tw.tween_interval(0.052)
+	tw.tween_property(scare_face, "scale", Vector2(1.17, 1.17), 0.07)
+	tw.tween_property(scare_face, "modulate:a", 0.0, 0.055)
+	tw.parallel().tween_property(scare_shade, "color:a", 0.0, 0.12)
+	tw.tween_callback(_face_hide)
+
+func _face_jolt() -> void:
+	scare_face.position = Vector2(randf_range(-16, 16), randf_range(-11, 11))
+	scare_face.rotation = deg_to_rad(randf_range(-0.9, 0.9))
+
+func _face_hide() -> void:
+	scare_face.hide()
+	scare_face.modulate = Color(1, 1, 1, 1)
+	scare_face.position = Vector2.ZERO
+	scare_face.rotation = 0.0
+	scare_shade.color.a = 0.0
+
+func _on_clear() -> void:
+	_show_subtitle("后廊铁门已开 · 序章完成" if chapter == 0 else "住院楼铁门已开 · 第一章完成")
+	var session:=current_session
+	await get_tree().create_timer(1.2).timeout
+	if session!=current_session or not in_game:return
+	if pause_panel.visible:_resume()
+	journal_panel.hide()
+	doc_title.text = "序章完成" if chapter == 0 else "第一章完成"
+	doc_body.text = ("你找齐了线索，打开了后廊铁门。\n\n白灯笼还在往前飘，下一栋楼的故事将在后续章节展开。\n\n本次收集线索 " + str(journal_entries.size()) + " 条。") if chapter == 0 else ("307 病房的值班钥匙打开了后廊铁门。\n\n连廊尽头是旧楼，白灯笼还亮着。\n\n本次收集线索 " + str(journal_entries.size()) + " 条。")
+	doc_panel.visible = true
+	player.input_enabled = false
+	player.release_mouse()
+	_save_now()
+
+func _show_subtitle(t: String, hold: float = 3.6) -> void:
+	if subtitle_tween:subtitle_tween.kill()
+	subtitle.text=t
+	var sfs:=22 if phone else 18
+	var w:=ceilf(screen_font.get_string_size(t,HORIZONTAL_ALIGNMENT_LEFT,-1,sfs).x)+56
+	w=minf(w,1240.0)
+	subtitle_bg.position=Vector2(roundf((1280-w)*0.5),616 if phone else 622)
+	subtitle_bg.size.x=w
+	subtitle.size.x=w
+	subtitle_bg.modulate.a=0.0
+	subtitle_bg.show()
+	subtitle_tween=create_tween()
+	subtitle_tween.tween_property(subtitle_bg,"modulate:a",1.0,0.2)
+	subtitle_tween.tween_interval(maxf(1.2, hold))
+	subtitle_tween.tween_property(subtitle_bg,"modulate:a",0.0,0.4)
+	subtitle_tween.tween_callback(subtitle_bg.hide)
+
+# 1.12 旁白：带语音的剧情指引；正在看档案时先排队，收起档案后再读。
+func _on_narrate(id: String) -> void:
+	if not in_game or net_remote_event:return
+	if Narration.text(id)=="":return
+	if doc_panel.visible:
+		if _narrate_queue.size()<6:_narrate_queue.append(id)
+		return
+	_play_narration(id)
+
+func _play_narration(id: String) -> void:
+	var text:String=Narration.text(id)
+	if text=="":return
+	narrated_ids.append(id)
+	audio.play_voice(id)
+	print("[NARR] ", id, " voice=", audio.voice_player != null and audio.voice_player.playing)
+	var hold:=4.6
+	if audio.voice_player!=null and audio.voice_player.playing and audio.voice_player.stream!=null:
+		hold=audio.voice_player.stream.get_length()+0.5
+	_show_subtitle(text,hold)
+
+func _drain_narrate() -> void:
+	if not in_game or doc_panel.visible or _narrate_queue.is_empty():return
+	var id:String=_narrate_queue.pop_front()
+	_play_narration(id)
+
+# 1.12 旁白观察：非线索类物件不再弹整页档案，只用一行内心独白字幕。
+func _on_observe(text: String) -> void:
+	if not in_game or net_remote_event or text=="":return
+	if doc_panel.visible:return
+	_show_subtitle(text,3.4)
+
+func _update_journal()->void:
+	var list:VBoxContainer=journal_panel.get_node("Panel/Scroll/List")
+	for node in list.get_children():
+		list.remove_child(node)
+		node.queue_free()
+	if journal_entries.is_empty():
+		var empty:=Label.new()
+		empty.text="暂无线索\n\n靠近物品，按右侧调查按钮。" if phone else "暂无线索\n\n靠近可调查的物品，按 E 或鼠标左键查看。"
+		empty.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+		empty.vertical_alignment=VERTICAL_ALIGNMENT_CENTER
+		empty.custom_minimum_size.y=314
+		empty.add_theme_font_size_override("font_size",22 if phone else 19)
+		empty.add_theme_color_override("font_color",U.INK)
+		list.add_child(empty)
+	for i in range(journal_entries.size()-1,-1,-1):
+		var e:Dictionary=journal_entries[i]
+		for is_title in [true,false]:
+			var row:=Label.new()
+			row.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+			row.text=("%02d    /    %s"%[i+1,e["title"]]) if is_title else str(e["text"])
+			row.add_theme_font_size_override("font_size",26 if (is_title and phone) else (22 if is_title else (23 if phone else 19)))
+			row.add_theme_constant_override("line_spacing",8 if phone else 6)
+			row.add_theme_color_override("font_color",Color("882b20") if is_title else U.INK)
+			list.add_child(row)
+		var rule:=ColorRect.new()
+		rule.color=Color("8f826866")
+		rule.custom_minimum_size.y=1
+		list.add_child(rule)
+
+func _unhandled_input(event:InputEvent)->void:
+	if loading_busy:return
+	if event.is_action_pressed("ui_cancel"):
+		if not in_game:
+			settings_panel.hide()
+			multiplayer_panel.hide()
+		elif doc_panel.visible:_close_doc()
+		elif journal_panel.visible:_close_journal()
+		elif pause_panel.visible:_resume()
+		else:_pause()
+		get_viewport().set_input_as_handled()
+	elif event is InputEventKey and event.pressed and not event.echo:
+		if not in_game:
+			if not multiplayer_panel.visible and not settings_panel.visible and event.keycode in [KEY_ENTER,KEY_KP_ENTER]:
+				_begin()
+			return
+		if pause_panel.visible:return
+		if event.keycode==KEY_E and doc_panel.visible:_close_doc()
+		elif event.keycode==KEY_J:
+			if journal_panel.visible:_close_journal()
+			elif not doc_panel.visible:_open_journal()

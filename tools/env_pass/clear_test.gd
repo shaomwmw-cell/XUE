@@ -1,0 +1,162 @@
+extends SceneTree
+
+# 第一章（序章·门诊楼）完整通关回归：
+# 按 HUD「夜班任务」的目标链逐步执行，每一步都要求
+#   (a) 存在合法站位 (b) 从当前位置 BFS 可达 (c) 准星提示命中 (d) 交互后状态改变
+const STEP := 0.4
+const X0 := -34.0
+const Z0 := -24.0
+const NX := 170
+const NZ := 125
+
+var scene
+var w
+var p
+var fails := 0
+var here: Vector3
+
+func _initialize() -> void:
+	call_deferred("run")
+
+func check(ok: bool, txt: String) -> void:
+	print("PASS " if ok else "FAIL ", txt)
+	if not ok: fails += 1
+
+func free_grid() -> Array:
+	var g := []
+	for i in NX:
+		var col := []
+		for j in NZ:
+			var x := X0 + float(i) * STEP
+			var z := Z0 + float(j) * STEP
+			var ok := true
+			for d in [Vector2.ZERO, Vector2(0.3, 0), Vector2(-0.3, 0), Vector2(0, 0.3), Vector2(0, -0.3)]:
+				if w.is_blocked(x + d.x, z + d.y): ok = false; break
+			col.append(ok)
+		g.append(col)
+	return g
+
+func idx(v: float, origin: float) -> int:
+	return int(round((v - origin) / STEP))
+
+func reachable(g: Array, to: Vector3, diag := false) -> bool:
+	var si := idx(here.x, X0); var sj := idx(here.z, Z0)
+	var ti := idx(to.x, X0); var tj := idx(to.z, Z0)
+	if diag: print("  DIAG here=(%.2f,%.2f) grid=(%d,%d) start_free=%s target=(%.2f,%.2f) grid=(%d,%d)" % [here.x, here.z, si, sj, str(g[si][sj]), to.x, to.z, ti, tj])
+	if si < 1 or sj < 1 or si >= NX - 1 or sj >= NZ - 1: return false
+	if ti < 1 or tj < 1 or ti >= NX - 1 or tj >= NZ - 1: return false
+	var seen := {}
+	var q: Array[Vector2i] = [Vector2i(si, sj)]
+	seen[Vector2i(si, sj)] = true
+	var head := 0
+	while head < q.size():
+		var cur: Vector2i = q[head]; head += 1
+		if absi(cur.x - ti) <= 1 and absi(cur.y - tj) <= 1: return true
+		for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+			var n: Vector2i = cur + d
+			if n.x < 1 or n.y < 1 or n.x >= NX - 1 or n.y >= NZ - 1 or seen.has(n): continue
+			if not g[n.x][n.y]: continue
+			seen[n] = true
+			q.append(n)
+	if diag:
+		print("  DIAG visited=", seen.size())
+		var xs := []; var zs := []
+		for k in seen: xs.append(k.x); zs.append(k.y)
+		print("  DIAG bbox grid x=", xs.min(), "..", xs.max(), " z=", zs.min(), "..", zs.max())
+	return false
+
+func blocked_around(o: Vector3) -> bool:
+	for d in [Vector2.ZERO, Vector2(0.3, 0), Vector2(-0.3, 0), Vector2(0, 0.3), Vector2(0, -0.3)]:
+		if w.is_blocked(o.x + d.x, o.z + d.y): return true
+	return false
+
+func stations(target: Vector3, expected: String) -> Array:
+	var out: Array = []
+	for r in [0.85, 1.15, 1.5, 1.85, 2.15]:
+		for i in 36:
+			var a := TAU * float(i) / 36.0
+			var o := Vector3(target.x + cos(a) * r, 0.0, target.z + sin(a) * r)
+			if blocked_around(o): continue
+			var dir := (target - (o + Vector3.UP * 1.66)).normalized()
+			var prompt: String = w.get_prompt(o, dir, 1.66)
+			var hit := (prompt == expected) if expected != "UNLOCK" else prompt.begins_with("解锁")
+			if hit: out.append({"o": o, "dir": dir, "prompt": prompt})
+	return out
+
+func step(id: String, kind: String) -> bool:
+	var target: Vector3
+	var expected: String
+	if kind == "item":
+		var it: Dictionary = {}
+		for e in w.interactables:
+			if e.id == id: it = e
+		if it.is_empty(): check(false, id + " 交互物不存在"); return false
+		target = it.pos; expected = it.hint
+	else:
+		if not w.doors.has(id): check(false, id + " 门不存在"); return false
+		target = w.doors[id].pos; expected = "UNLOCK"
+	var g := free_grid()
+	var all := stations(target, expected)
+	if all.is_empty(): check(false, id + " 找不到合法站位/准星提示"); return false
+	var s: Dictionary = {}
+	for cand in all:
+		if reachable(g, cand.o): s = cand; break
+	if s.is_empty():
+		check(false, id + " 站位不可达（候选 " + str(all.size()) + " 个，均不可达）")
+		reachable(g, all[0].o, true)
+		for cand in all: print("  CAND (%.2f, %.2f)" % [cand.o.x, cand.o.z])
+		return false
+	var o: Vector3 = s.o
+	check(true, id + " 站位可达 · 提示「" + s.prompt + "」")
+	here = o
+	p.global_position = o
+	var before: int = w.journal.size()
+	w.interact(o, s.dir, 1.66)
+	if kind == "item":
+		var got: bool = w.collected.has(id) or w.flags.has(id) or w.journal.size() > before
+		check(got, id + " 交互生效")
+		return got
+	else:
+		var d: Dictionary = w.doors[id]
+		check(d.get("opening", false) or d.open, id + " 门开始开启")
+		# 手机端 30fps 上限 + 开局低帧率时，固定 0.85s 不足让 access.tick 累计到
+		# OPEN_SECONDS=0.69；按真实时间轮询状态。--main-pack 从导出包启动时
+		# 开局仅 2~8 fps，故给到 6s（游戏逻辑本身不变）。
+		var deadline := Time.get_ticks_msec() + 6000
+		while Time.get_ticks_msec() < deadline and not d.open:
+			await process_frame
+		check(d.open, id + " 门已完全打开")
+		return d.open
+
+func run() -> void:
+	scene = load("res://scenes/menu.tscn").instantiate()
+	root.add_child(scene)
+	await process_frame
+	scene.start_game(0)
+	w = scene.world
+	p = scene.player
+	await process_frame
+	p.input_enabled = false
+	here = p.global_position
+	check(w.interactables.size() > 0 and w.doors.size() > 0, "世界构建完成，交互物 " + str(w.interactables.size()) + " / 门 " + str(w.doors.size()))
+	check(not w.doors.back_corridor.open, "初始后廊铁门为锁闭")
+
+	# 1.12 交互门槛：开挂号处门 → 读旧挂号簿 → 药房钥匙出现；进药房 → 读配药单 → 值班室钥匙可拿。
+	var chain := [
+		["west_key", "item"], ["west", "door"], ["register", "item"],
+		["rx_key", "item"], ["rx", "door"], ["rx_order", "item"],
+		["duty_key", "item"], ["duty_east", "door"],
+		["badge", "item"], ["back_corridor", "door"]
+	]
+	for c in chain:
+		var ok: bool = await step(c[0], c[1])
+		if not ok: break
+
+	check(w.collected.has("badge"), "已持有保安门禁卡")
+	check(w.doors.back_corridor.open, "后廊铁门已开启（通关条件）")
+	await create_timer(1.5).timeout
+	check(scene.doc_panel.visible and scene.doc_title.text == "序章完成", "弹出「序章完成」结算")
+	check(not p.input_enabled, "通关后停用玩家输入")
+	print("CLEAR_CHAIN_DONE journal=", scene.journal_entries.size())
+	print("FAILURES=", fails)
+	quit(1 if fails > 0 else 0)
