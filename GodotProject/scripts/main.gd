@@ -1600,6 +1600,9 @@ func _on_scare(msg: String) -> void:
 	if player != null:player.add_tension(0.30)
 	if net!=null and bool(net.get("active")) and msg!="":
 		net.call("send_event","scare",msg)
+	# 1.20：贴脸时刻再叠一层 lostwave 冲击音（低频冲击 + 高频刮擦），比单独一声尖叫更有分量。
+	if audio != null and audio.has_method("scare_cue"):
+		audio.scare_cue("sc_stinger1" if randi() % 2 == 0 else "sc_stinger2", 0.72)
 	var tw := create_tween()
 	tw.tween_property(flash_rect, "color:a", 0.75, 0.05)
 	tw.tween_property(flash_rect, "color:a", 0.0, 0.22)

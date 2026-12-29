@@ -1357,11 +1357,14 @@ func _after_progress(id: String) -> void:
 	match id:
 		"handover":
 			_narrate("c0_handover")
+			_queue_fx("c0_hall_hum", 4.0, _fx_hall_hum)
 		"west":
 			_narrate("c0_west_open")
 			_queue_fx("anom_west", 2.0, _spawn_anomaly)
+			_queue_fx("c0_west_static", 1.4, _fx_west_static)
 		"register":
 			_narrate("c0_register")
+			_queue_fx("c0_rx_scrape", 1.8, _fx_rx_scrape)
 		"rx":
 			_narrate("c0_rx_open")
 			_queue_fx("rx_drop", 1.5, _fx_rx_drop)
@@ -1369,18 +1372,75 @@ func _after_progress(id: String) -> void:
 		"rx_order":
 			_narrate("c0_rx_order")
 			_queue_fx("anom_order", 2.0, _spawn_anomaly)
+			_queue_fx("c0_rx_hum", 1.6, _fx_rx_hum)
 		"med_solved":
 			_narrate("c0_med_solved")
 			_queue_fx("med_burst", 1.1, _fx_med_burst)
 			_queue_fx("anom_med", 3.0, _spawn_anomaly)
+			_queue_fx("c0_duty_lure", 4.6, _fx_duty_lure)
 		"duty", "duty_east":
 			_narrate("c0_duty_open")
+			_queue_fx("c0_duty_figure", 2.0, _fx_duty_figure)
 		"badge":
 			_narrate("c0_badge")
 			horror_flicker(Vector3(18.3, 3.2, 10.5), 2.0, false)
 			_queue_fx("anom_badge", 2.0, _spawn_anomaly)
 		"back_corridor":
 			_narrate("c0_gate_open")
+			_queue_fx("c0_gate_cue", 0.8, _fx_gate_cue)
+
+# ---- 1.20 新增惊吓（lostwave CC0 音效）：让每个动线节点都有声音 + 异象 ----
+func _scare_in_front(camera: Camera3D, delay: float, msg: String) -> void:
+	if camera == null:
+		return
+	var fp: Vector3 = camera.global_position - camera.global_transform.basis.z * 2.4
+	fp.y = 0.0
+	scare_request = {"delay": delay, "pos": fp, "msg": msg}
+
+func _fx_hall_hum() -> void:
+	horror.hum(Vector3(-27.5, 1.5, -1.0), 0.3)
+	audio.at("sc_drip", Vector3(_wx(2.0), 0.6, _wz(8.0)), 0.5, 200)
+	if signal_observe != null:
+		signal_observe.call("候诊区深处，好像有人在哼一首听不清词的歌。")
+
+func _fx_west_static() -> void:
+	var wp := Vector3(_wx(3.5), 1.2, _wz(0.65))
+	audio.at("sc_static", wp, 0.5, 100)
+	audio.at("sc_crt", wp, 0.4, 100)
+	audio.at("sc_radio", wp, 0.38, 100)
+	horror_flicker(Vector3(_wx(3.5), 3.2, _wz(0.65)), 1.8, false)
+	if signal_observe != null:
+		signal_observe.call("挂号处窗口后的旧显示器自己亮了，满屏雪花。")
+
+func _fx_rx_scrape() -> void:
+	var gp := Vector3(_wx(1.0), 1.2, _wz(11.9))
+	audio.at("sc_scrape", gp, 0.68, 100)
+	horror.whisper_at(gp + Vector3(0.4, 0.3, 0.3), 0.52)
+
+func _fx_rx_hum() -> void:
+	horror.hum(Vector3(_wx(1.0), 1.5, _wz(11.9)), 0.34)
+	if signal_observe != null:
+		signal_observe.call("药柜深处，飘来一段跑调的儿歌哼唱。")
+
+func _fx_duty_lure() -> void:
+	horror.slam(Vector3(_wx(18.3), 1.2, _wz(10.5)), 0.84)
+	horror_flicker(Vector3(18.3, 3.2, 10.5), 2.0, false)
+	audio.at("sc_numbers", Vector3(_wx(17.5), 1.5, _wz(10.2)), 0.36, 300)
+	if signal_observe != null:
+		signal_observe.call("值班室的方向，传来一声很重的关门声。")
+
+func _fx_duty_figure() -> void:
+	horror.flash_figure(Vector3(_wx(17.4), 0.0, _wz(10.4)), PI, 0.18)
+	horror.stinger("3", 0.5)
+	horror.whisper_at(Vector3(_wx(17.8), 1.5, _wz(10.3)), 0.5)
+	if signal_observe != null:
+		signal_observe.call("值班室的灯管闪了一下——窗边站过一个人。")
+
+func _fx_gate_cue() -> void:
+	var gp: Vector3 = doors["back_corridor"]["pos"]
+	horror.slam(Vector3(gp.x, 1.2, gp.z), 0.86)
+	horror.flash_figure(Vector3(gp.x, 0.0, gp.z + 1.3), 0.0, 0.22)
+	horror.stinger("3", 0.55)
 
 
 # 1.14：查房异常——按时把下一处“不对劲”摆出来（不弹提示、不出声，靠玩家自己发现）。
@@ -1517,6 +1577,25 @@ func _tick_12(delta: float, camera: Camera3D) -> void:
 			horror.watcher(Vector3(-1.6, 0.0, 15.9), PI, 11.0)
 			horror_flicker(Vector3(-1.6, 3.2, 14.0), 2.2, false)
 			_narrate("c0_figure2")
+	# 1.20 新增：候诊区背后脚步 / 值班室贴脸 / 后廊铁门贴脸（各只触发一次）
+	if _fx_done.has("c0_watch1") and not _fx_done.has("c0_behind1"):
+		if ppos.x > -27.0 and ppos.x < -14.0 and ppos.z > -7.0 and ppos.z < 3.0:
+			_fx_done["c0_behind1"] = true
+			horror.whisper_behind(camera, 0.68)
+			horror.steps_behind(camera, 0.42)
+			horror_flicker(Vector3(-24.0, 3.2, -2.0), 1.8, false)
+			if signal_observe != null:
+				signal_observe.call("身后……有脚步跟了两步。")
+	if collected.has("badge") and not _fx_done.has("c0_jump_duty"):
+		if ppos.x > 20.5 and ppos.x < 29.0 and ppos.z > 6.0 and ppos.z < 14.0:
+			_fx_done["c0_jump_duty"] = true
+			horror.slam(Vector3(_wx(16.6), 1.2, _wz(10.5)), 0.82)
+			_scare_in_front(camera, 0.16, "门在身后关上了。可你还没走到门口。")
+	if collected.has("badge") and not _fx_done.has("c0_jump_gate"):
+		var gd: Vector3 = doors["back_corridor"]["pos"]
+		if Vector2(ppos.x - gd.x, ppos.z - gd.z).length() < 2.6:
+			_fx_done["c0_jump_gate"] = true
+			_scare_in_front(camera, 0.18, "铁门的小窗里，有一张脸正贴着玻璃看你。")
 	_update_guide(t)
 
 func _build_doors(room: Node3D) -> void:

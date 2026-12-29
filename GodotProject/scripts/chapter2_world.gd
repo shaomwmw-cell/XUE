@@ -550,19 +550,80 @@ func _after_progress(id: String) -> void:
 			_narrate("c1_nurse_log")
 			_queue_fx("tray_drop", 1.3, _fx_tray_drop)
 			_queue_fx("anom_nurse", 3.2, _spawn_anomaly)
+			_queue_fx("c1_nurse_hum", 5.2, _fx_nurse_hum)
 		"ward_key":
 			_narrate("c1_ward_key")
 			_queue_fx("anom_key", 2.0, _spawn_anomaly)
+			_queue_fx("c1_wheel_roll", 1.8, _fx_wheel_roll)
+			_queue_fx("c1_ward_knock", 4.6, _fx_ward_knock)
 		"w307":
 			_narrate("c1_ward_open")
 			_queue_fx("ward_room", 1.4, _fx_ward_room)
 			_queue_fx("anom_307", 3.0, _spawn_anomaly)
+			_queue_fx("c1_307_figure", 3.2, _fx_307_figure)
 		"duty_key":
 			_narrate("c1_duty_key")
 			_queue_fx("duty_burst", 1.2, _fx_duty_burst)
 			_queue_fx("anom_duty", 2.8, _spawn_anomaly)
+			_queue_fx("c1_musicbox", 3.0, _fx_musicbox)
 		"gate":
 			_narrate("c1_gate_open")
+			_queue_fx("c1_gate_figure", 0.7, _fx_gate_figure)
+
+# ---- 1.20 新增惊吓（lostwave CC0 音效 / 配乐） ----
+func _scare_in_front(camera: Camera3D, delay: float, msg: String) -> void:
+	if camera == null:
+		return
+	var fp: Vector3 = camera.global_position - camera.global_transform.basis.z * 2.4
+	fp.y = 0.0
+	scare_request = {"delay": delay, "pos": fp, "msg": msg}
+
+func _fx_nurse_hum() -> void:
+	horror.hum(Vector3(21.5, 1.5, 0.6), 0.34)
+	if signal_observe != null:
+		signal_observe.call("走廊尽头，有人轻轻哼着儿歌。")
+
+func _fx_wheel_roll() -> void:
+	audio.at("sc_scrape", Vector3(-8.0, 0.6, 0.9), 0.58, 120)
+	audio.at("sc_impact", Vector3(12.6, 0.8, 1.1), 0.42, 120)
+	horror_flicker(Vector3(4.0, 3.2, 0.0), 2.2, true)
+	audio.at("sc_fluorescent", Vector3(4.0, 2.9, 0.0), 0.36, 200)
+	if signal_observe != null:
+		signal_observe.call("走廊里，一辆轮椅自己滑出去半米，撞在墙上停住了。")
+
+func _fx_ward_knock() -> void:
+	var dp: Vector3 = doors["w307"]["pos"]
+	audio.at("knock", Vector3(dp.x, 1.3, dp.z), 0.72, 120)
+	horror.slam(Vector3(dp.x, 1.2, dp.z - 0.3), 0.78)
+	audio.at("sc_drip", Vector3(doors["wash"]["pos"].x, 0.8, doors["wash"]["pos"].z), 0.44, 200)
+	horror_flicker(Vector3(17.6, 3.2, -0.6), 2.0, false)
+	if signal_observe != null:
+		signal_observe.call("307 的门，从里面被敲了三下。")
+
+func _fx_307_figure() -> void:
+	horror.whisper_at(Vector3(16.8, 1.5, -11.0), 0.55)
+	horror.flash_figure(Vector3(18.9, 0.0, -12.6), PI, 0.18)
+	horror.stinger("3", 0.5)
+	audio.at("sc_murmur", Vector3(17.2, 1.4, -13.4), 0.42, 300)
+	if signal_observe != null:
+		signal_observe.call("窗帘动了一下，屋里多出一个站着的人影。")
+
+func _fx_musicbox() -> void:
+	if audio != null:
+		audio.start_music("m_musicbox", 0.34)
+		audio.scare_cue("sc_vhs", 0.3)
+	_queue_fx("c1_musicbox_stop", 13.0, func():
+		if audio != null:
+			audio.stop_music()
+	)
+	if signal_observe != null:
+		signal_observe.call("不知哪里，传来一阵发条音乐盒的声音。")
+
+func _fx_gate_figure() -> void:
+	var gp: Vector3 = doors["gate"]["pos"]
+	horror.slam(Vector3(gp.x, 1.2, gp.z), 0.84)
+	horror.flash_figure(Vector3(gp.x - 1.4, 0.0, gp.z + 0.3), 0.0, 0.2)
+	horror.stinger("3", 0.5)
 
 
 # 1.14：查房异常——按时把下一处“不对劲”摆出来（不弹提示、不出声，靠玩家自己发现）。
@@ -686,6 +747,32 @@ func _tick_12(delta: float, camera: Camera3D) -> void:
 		horror.watcher(Vector3(23.4, 0.0, 0.8), 0.0, 11.0)
 		horror_flicker(Vector3(23.6, 3.2, 0.0), 2.2, false)
 		_narrate("c1_figure")
+	# 1.20 新增：走廊西段背后脚步 / 307 门口贴脸 / 西端人影 / 病床边贴脸（各只触发一次）
+	if flags.has("nurse_log") and not _fx_done.has("c1_behind1"):
+		if ppos.x > -13.0 and ppos.x < -3.0 and absf(ppos.z) < 1.9:
+			_fx_done["c1_behind1"] = true
+			horror.whisper_behind(camera, 0.68)
+			horror.steps_behind(camera, 0.42)
+			horror_flicker(Vector3(-8.0, 3.2, 0.0), 1.8, false)
+			if signal_observe != null:
+				signal_observe.call("身后有脚步声。可回头，走廊是空的。")
+	if flags.has("nurse_log") and not _fx_done.has("c1_jump_307"):
+		var wd: Vector3 = doors["w307"]["pos"]
+		if Vector2(ppos.x - wd.x, ppos.z - wd.z).length() < 2.6:
+			_fx_done["c1_jump_307"] = true
+			_scare_in_front(camera, 0.16, "307 的门缝里，有一只眼睛正看着你。")
+	if flags.has("ward_key") and not _fx_done.has("c1_watch3"):
+		if ppos.x > -12.5 and ppos.x < -8.5 and absf(ppos.z) < 1.9:
+			_fx_done["c1_watch3"] = true
+			horror.watcher(Vector3(-16.5, 0.0, 0.45), 0.0, 10.0)
+			horror_flicker(Vector3(-13.0, 3.2, 0.0), 2.0, false)
+			horror.whisper_at(Vector3(-14.5, 1.5, 0.3), 0.55)
+			if signal_observe != null:
+				signal_observe.call("走廊西头，像是站着一个人。")
+	if doors["w307"].open and not _fx_done.has("c1_jump_bed"):
+		if Vector2(ppos.x - 17.7, ppos.z + 13.22).length() < 2.3:
+			_fx_done["c1_jump_bed"] = true
+			_scare_in_front(camera, 0.18, "床上那团黑影，慢慢坐了起来。")
 	_update_guide(t)
 
 func _build_doors(room: Node3D) -> void:
@@ -835,7 +922,7 @@ func _item(room: Node3D, id: String, pos: Vector3, carrier: String, rot_y: float
 func _build_items(room: Node3D) -> void:
 	# 治疗室治疗车上的加药单：提示两条线索的位置
 	_item(room, "treat_sheet", Vector3(-18.2, 0.9, 8.8), "paper", -0.3, "翻看治疗车上的加药单", "治疗室 · 夜间加药单",
-		"加药单上写着：307 床，凌晨三点，地西泮一支。\n\n背面是护士的字迹：\n「307 的钥匙挂在护士站墙上，值班钥匙留在 307 的床头柜。夜里谁按铃都别去开，除了查房。」", "doc", true)
+		"加药单上写着：307 床，凌晨三点，地西泮一支。\n\n背面是护士的字迹：\n「307 的钥匙挂在护士站墙上，值班钥匙留在 307 的床头柜。夜里谁按铃都别去开，除了查房。」", "doc", true, "加药单背面，多出一行还没干的红字：『别回头。』")
 	# 302 病房：查房记录，附一个惊吓点
 	_item(room, "ward302_note", Vector3(-3.4, 0.57, -12.2), "paper", 0.25, "翻开 302 床尾的病历", "302 病房 · 查房记录",
 		"查房栏里，302 两张床都写着「已出院」。日期是今天。\n\n可被褥还是温的，枕头上凹着两个人头的形状。\n\n【旧物档案 3/24：查房记录】", "doc", true, "多出来的童女，转过了头。", true)
@@ -846,7 +933,7 @@ func _build_items(room: Node3D) -> void:
 		"钥匙牌上写着「307」。铜片被摸得发亮，像是被人反复取下来又挂回去。\n\n【获得：307 病房钥匙】可打开走廊北侧的 307 病房。", "key", false)
 	# 307 病房：床头柜里的值班钥匙
 	_item(room, "duty_key", Vector3(17.7, 0.7, -13.22), "key", 0.35, "拿起床头柜上的值班钥匙", "值班钥匙",
-		"一枚细长的铁钥匙，拴着块旧铁牌：「后廊铁门」。\n钥匙下面压着半张被撕掉的照片，只剩一只穿护士鞋的脚。\n\n【获得：值班钥匙】可打开走廊东端的后廊铁门。", "key", false)
+		"一枚细长的铁钥匙，拴着块旧铁牌：「后廊铁门」。\n钥匙下面压着半张被撕掉的照片，只剩一只穿护士鞋的脚。\n\n【获得：值班钥匙】可打开走廊东端的后廊铁门。", "key", false, "照片上那只护士鞋，不知何时，正对着你的脚。")
 
 # ============================== 交互判定 ==============================
 

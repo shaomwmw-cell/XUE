@@ -34,6 +34,15 @@ var current_voice:String=""
 # 1.14：夜班心电（紧张值）循环心跳，独立 2D 播放器，音量/速率随紧张度走。
 var heart_player:AudioStreamPlayer
 var heart_level:float=0.0
+# 1.20：lostwave（CC0）生成的恐怖音效/配乐（21 条），独立字典与播放器，不动既有 23 条 sounds / 4 条 extras / 8 条 amb_events。
+var scares:Dictionary={}
+var scare_2d:AudioStreamPlayer
+var music_player:AudioStreamPlayer
+var music_id:String=""
+const SCARE_IDS:=["sc_stinger1","sc_stinger2","sc_stinger3","sc_whisper1","sc_whisper2","sc_breath",
+	"sc_scrape","sc_impact","sc_slam","sc_drip","sc_fluorescent","sc_static","sc_crt","sc_radio","sc_numbers",
+	"sc_hum","sc_murmur","sc_vhs","sc_whoosh","sc_step_slow","m_musicbox"]
+const SCARE_LOOPS:=["m_musicbox"]
 
 func _ready()->void:
 	rng.randomize()
@@ -54,7 +63,7 @@ func _ready()->void:
 		room.wet=0.106
 		room.dry=0.98
 		AudioServer.add_bus_effect(index,room)
-	for i in 6:
+	for i in 12:
 		var v:=AudioStreamPlayer3D.new()
 		v.bus=FOLEY_BUS
 		v.unit_size=1.6
@@ -93,6 +102,14 @@ func _ready()->void:
 	if ResourceLoader.exists("res://assets/foley/extra_heartbeat.res"):
 		heart_player.stream=load("res://assets/foley/extra_heartbeat.res")
 	add_child(heart_player)
+	for id in SCARE_IDS:
+		var spath: String = "res://assets/foley/"+str(id)+".res"
+		if ResourceLoader.exists(spath): scares[id]=load(spath)
+	scare_2d=AudioStreamPlayer.new()
+	add_child(scare_2d)
+	music_player=AudioStreamPlayer.new()
+	music_player.bus=FOLEY_BUS
+	add_child(music_player)
 
 func _play(id:String,volume:float=1.0,cooldown:int=160,pitch_var:=0.04)->void:
 	if not enabled or gain<=0:return
@@ -112,7 +129,7 @@ func _process(delta:float)->void:
 	if not enabled or gain<=0 or not ambient_on_setting or amb_events.is_empty():return
 	amb_clock-=delta
 	if amb_clock>0:return
-	amb_clock=rng.randf_range(6.0,15.0)
+	amb_clock=rng.randf_range(5.0,12.0)
 	var pick:=rng.randi_range(0,amb_events.size()-1)
 	if amb_events.size()>1 and pick==amb_last:pick=(pick+1)%amb_events.size()
 	amb_last=pick
@@ -129,7 +146,7 @@ func at(id:String,point:Vector3,volume:=1.0,cooldown:=170)->void:
 	if now-int(last_play.get(id,-10000))<cooldown:return
 	for voice in sources:
 		if voice.playing:continue
-		var stream:AudioStream=sounds.get(id,extras.get(id,null))
+		var stream:AudioStream=sounds.get(id,extras.get(id,scares.get(id,null)))
 		if stream==null:return
 		last_play[id]=now
 		voice.stream=stream
@@ -151,9 +168,40 @@ func stop_actions()->void:
 	if amb_voice!=null:amb_voice.stop()
 	if voice_player!=null:voice_player.stop()
 	if heart_player!=null:heart_player.stop()
+	if scare_2d!=null:scare_2d.stop()
+	if music_player!=null:music_player.stop()
+	music_id=""
 	heart_level=0.0
 	current_voice=""
 	last_play.clear()
+
+# 1.20：非定位恐怖音效（冲击 stinger / 呼吸 / 心跳 / 哼唱 / 电流 / 音乐盒）：2D 播放，全局可闻。
+func scare_cue(id:String, volume:float=0.9, pitch_var:float=0.0)->void:
+	if not enabled or gain<=0 or scare_2d==null or not scares.has(id):return
+	var now:=Time.get_ticks_msec()
+	if now-int(last_play.get(id,-100000))<500:return
+	last_play[id]=now
+	scare_2d.stream=scares[id]
+	scare_2d.set_meta("volume",volume)
+	scare_2d.volume_db=linear_to_db(gain*volume)
+	scare_2d.pitch_scale=1.0 if pitch_var<=0.0 else rng.randf_range(1.0-pitch_var,1.0+pitch_var)
+	scare_2d.play()
+
+# 1.20：循环氛围配乐（m_musicbox / m_dark_amb / sc_drone / sc_amb）：同一时间只播一首；id="" 停。
+func start_music(id:String, volume:float=0.42)->void:
+	if music_player==null:return
+	if not enabled or gain<=0 or id=="" or not scares.has(id):
+		stop_music();return
+	if music_player.playing and music_id==id:return
+	music_id=id
+	music_player.stream=scares[id]
+	music_player.set_meta("volume",volume)
+	music_player.volume_db=linear_to_db(gain*volume)
+	music_player.play()
+
+func stop_music()->void:
+	if music_player!=null and music_player.playing:music_player.stop()
+	music_id=""
 
 func step(sprinting:bool=false,crouching:bool=false,tile:bool=false)->void:
 	var scale:=0.39 if crouching else (1.04 if sprinting else 0.73)
@@ -184,6 +232,10 @@ func set_ambient(on:bool)->void:
 			if amb_clock<=0.0:amb_clock=rng.randf_range(4.0,8.0)
 		else:
 			amb_voice.stop()
+	# 1.20：暂停/离场时配乐一起停，恢复氛围不自动续播（由章节事件重新触发）。
+	if not on and music_player!=null and music_player.playing:
+		music_player.stop()
+		music_id=""
 
 func set_gain(value:float)->void:
 	gain=clampf(value,0,1)
@@ -195,6 +247,8 @@ func set_gain(value:float)->void:
 			if v.playing:v.volume_db=linear_to_db(gain*float(v.get_meta("volume",1.0)))
 		if voice_player!=null and voice_player.playing:voice_player.volume_db=linear_to_db(gain*0.96)
 		if heart_player!=null and heart_player.playing:heart_player.volume_db=linear_to_db(gain*(0.10+0.52*heart_level))
+		if scare_2d!=null and scare_2d.playing:scare_2d.volume_db=linear_to_db(gain*float(scare_2d.get_meta("volume",0.9)))
+		if music_player!=null and music_player.playing:music_player.volume_db=linear_to_db(gain*float(music_player.get_meta("volume",0.42)))
 	set_ambient(ambient_on_setting)
 
 func scream()->void:

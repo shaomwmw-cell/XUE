@@ -91,6 +91,63 @@ func roll_wheelchair(pos: Vector3, yaw: float, dist: float = 1.3, delay: float =
 	)
 	return n
 
+# ---------------- 1.20 新增：lostwave 音效驱动的惊吓表现 ----------------
+
+# 全屏/全局冲击音（配合 _on_scare 贴脸）：kind 1=重 2=沉 3=短。
+func stinger(kind: String = "1", volume: float = 0.9) -> void:
+	if audio != null and audio.has_method("scare_cue"):
+		audio.scare_cue("sc_stinger" + str(kind), volume)
+
+# 门/柜/铁门猛然合上。
+func slam(pos: Vector3, volume: float = 0.9) -> void:
+	if audio != null:
+		audio.at("sc_slam", pos, volume, 220)
+
+# 位置低语。
+func whisper_at(pos: Vector3, volume: float = 0.62) -> void:
+	if audio != null:
+		audio.at("sc_whisper1", pos, volume, 220)
+
+# 贴耳低语 + 呼吸：落在镜头正后方 0.85m（回头什么也没有）。
+func whisper_behind(camera: Camera3D, volume: float = 0.66) -> void:
+	if camera == null or audio == null:
+		return
+	var p: Vector3 = camera.global_position + camera.global_transform.basis.z * 0.85
+	p.y = camera.global_position.y + 0.18
+	audio.at("sc_whisper2", p, volume, 220)
+	audio.at("sc_breath", p + Vector3(0.0, 0.12, 0.0), volume * 0.7, 400)
+
+# 远处/近处女人的哼唱（lostwave humming，约 16s）。
+func hum(pos: Vector3, volume: float = 0.36) -> void:
+	if audio != null:
+		audio.at("sc_hum", pos, volume, 600)
+
+# 身后两声缓慢脚步。
+func steps_behind(camera: Camera3D, volume: float = 0.45) -> void:
+	if camera == null or audio == null:
+		return
+	var p: Vector3 = camera.global_position + camera.global_transform.basis.z * 1.7
+	p.y = 0.05
+	audio.at("sc_step_slow", p, volume, 140)
+	audio.at("sc_step_slow", p + camera.global_transform.basis.z * 0.6, volume * 0.85, 90)
+
+# 白影一闪：原地出现 hold 秒即消失（配 sc_whoosh 破空声），不触发贴脸。
+func flash_figure(pos: Vector3, yaw: float = 0.0, hold: float = 0.16, with_sound: bool = true) -> Node3D:
+	var fig := B.scare_figure(root, pos)
+	fig.rotation.y = yaw
+	fig.visible = true
+	props.append(fig)
+	if with_sound and audio != null:
+		audio.at("sc_whoosh", pos + Vector3(0, 1.0, 0), 0.55, 150)
+	var tw := fig.create_tween()
+	tw.tween_interval(hold)
+	tw.tween_callback(func():
+		props.erase(fig)
+		if is_instance_valid(fig):
+			fig.queue_free()
+	)
+	return fig
+
 func _prop(kind: String) -> Node3D:
 	var g := Node3D.new()
 	var steel := B.m("fx_steel", Color("9aa39c"), 0.38, 0.62)

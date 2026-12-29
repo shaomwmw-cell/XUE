@@ -1,7 +1,8 @@
 extends RefCounted
 
 # 1.12 旁白台词表：id -> 文本；对应语音在 res://assets/voice/<id>.res（16kHz 单声道）。
-# 由 tools/env_pass/opt_19/gen_voice.py 生成，改动台词请两处同步。
+# 1.12 语音由 tools/env_pass/opt_19/gen_voice.py（edge-tts）生成；1.20 起改由 tools/voice/gen_voice_emo.py（EmotiVoice，带情绪语气）重配。
+# 改动台词请两处同步。
 const LINES := {
 	"c0_intro": "凌晨三点，市立二院。我是周明远，今晚替人顶夜班。先去导诊台，翻一翻交接记录。",
 	"c0_handover": "交接夹上写着，挂号处的钥匙留在导诊台。值班室那只红签抽屉，得用两把钥匙一起开。",

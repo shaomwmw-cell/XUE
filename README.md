@@ -14,7 +14,7 @@
 | 路径 | 说明 |
 |---|---|
 | `GodotProject/` | 主工程：`project.godot`、脚本（`scripts/`）、场景（`scenes/`）与运行资源（`assets/`） |
-| `Android/待上传/1.19/NightWard-1.19.apk` | 最新内测包（versionCode 22，83.5MB）：主菜单「值班人员」26 位人物可选（写实/动漫/恐怖/方块/低模，CC0/MIT）、固定第一人称（移除第三人称）、手电持握与步态优化 |
+| `Android/待上传/1.20/NightWard-1.20.apk` | 最新内测包（versionCode 23，90.4MB）：EmotiVoice 情绪旁白重配、新增 20 处惊吓（4 处贴脸 + 白影/关门/哼唱/音乐盒/身后脚步等）、lostwave 21 条恐怖音效与配乐、固定第一人称、26 位人物可选 |
 | `设计文档/` | 游戏设计文档、优化清单、联机方案、安装页文案 |
 | `tools/droid/` | 出包脚本 `stage.py`、`share_export/build_release.py`、手机工程入口场景与脚本 |
 | `tools/net/relay/` | 异地联机中转服务 `server.js`（零依赖 Node，WebSocket 房间 + 健康检查）与协议自测 `selftest.js` |
@@ -52,6 +52,7 @@
 - 1.17 内测包：`Android/待上传/1.17/NightWard-1.17.apk`（蒲公英待上传）
 - 1.18 内测包：`Android/待上传/1.18/NightWard-1.18.apk`（蒲公英待上传）
 - 1.19 内测包：`Android/待上传/1.19/NightWard-1.19.apk`（蒲公英待上传）
+- 1.20 内测包：`Android/待上传/1.20/NightWard-1.20.apk`（蒲公英待上传）
 - 自建中转：阿里云轻量 47.95.230.23，`/opt/nightward-relay` + systemd `nightward-relay.service`（PORT=8790），防火墙放行 TCP 8790；部署步骤见 `设计文档/联机方案-WebRTC-P2P打洞.md` §15
 - 1.13 安装链接：https://www.pgyer.com/2650fbfe0005276c41bbcda5c3c4ebc8
 
