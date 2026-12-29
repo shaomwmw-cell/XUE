@@ -11,6 +11,8 @@ var room: Node3D
 var audio
 var root: Node3D
 var watchers: Array = []
+var share: Callable
+var request_double: Callable
 var props: Array = []
 var clock := 0.0
 
@@ -31,7 +33,24 @@ func clear() -> void:
 			p.queue_free()
 	props.clear()
 
-# 远处人影：站在 pos，面向玩家，ttl 秒后或被靠近到 4.4m 内时消失。
+# 先在玩家面前寻找无遮挡的地面，避免把鬼影放进门板或病床。
+func open_spot(world: Node3D, camera: Camera3D) -> Vector3:
+	var start := camera.global_position
+	var forward := -camera.global_basis.z
+	forward.y = 0.0
+	for angle in [0.0, 0.65, -0.65, 1.5, -1.5, PI]:
+		for distance in [2.4, 1.45, 0.95]:
+			var p: Vector3 = start + forward.normalized().rotated(Vector3.UP, angle) * distance
+			p.y = 0
+			if not world.is_blocked(p.x, p.z) and world._clear_path(start, p + Vector3.UP, "item"):
+				return p
+	return Vector3(start.x, 0, start.z)
+
+func apparition(pos: Vector3, yaw: float, ttl: float) -> void:
+	if share.is_valid(): share.call(pos, yaw, ttl)
+	else: watcher(pos, yaw, ttl)
+
+# 远处人影需要被看见后才会因靠近而消失，最长停留时间仍有上限。
 func watcher(pos: Vector3, yaw: float = 0.0, ttl: float = 9.0, rim: bool = true) -> Node3D:
 	var fig := B.scare_figure(root, pos)
 	fig.rotation.y = yaw
@@ -40,7 +59,7 @@ func watcher(pos: Vector3, yaw: float = 0.0, ttl: float = 9.0, rim: bool = true)
 		var glow := B.light(fig, Vector3(0, 1.75, 0.35), Color("9fc7cf"), 0.5, 2.4)
 		glow.shadow_enabled = false
 		glow.light_specular = 0.1
-	watchers.append({"node": fig, "ttl": ttl, "phase": randf() * TAU})
+	watchers.append({"node": fig, "ttl": ttl, "seen": 0.0, "phase": randf() * TAU})
 	props.append(fig)
 	return fig
 
@@ -131,22 +150,32 @@ func steps_behind(camera: Camera3D, volume: float = 0.45) -> void:
 	audio.at("sc_step_slow", p, volume, 140)
 	audio.at("sc_step_slow", p + camera.global_transform.basis.z * 0.6, volume * 0.85, 90)
 
-# 白影一闪：原地出现 hold 秒即消失（配 sc_whoosh 破空声），不触发贴脸。
-func flash_figure(pos: Vector3, yaw: float = 0.0, hold: float = 0.16, with_sound: bool = true) -> Node3D:
-	var fig := B.scare_figure(root, pos)
-	fig.rotation.y = yaw
-	fig.visible = true
-	props.append(fig)
-	if with_sound and audio != null:
-		audio.at("sc_whoosh", pos + Vector3(0, 1.0, 0), 0.55, 150)
-	var tw := fig.create_tween()
-	tw.tween_interval(hold)
+# 住院楼走廊的倒影只存在于表现层，不能碰撞、开门或作为真实队友加入房间。
+func corridor_double(skin: String) -> void:
+	var actor := CharacterActor.new()
+	root.add_child(actor)
+	if not actor.setup(skin):
+		actor.queue_free()
+		return
+	props.append(actor)
+	actor.position = Vector3(13.5, 0, 0)
+	actor.rotation.y = PI / 2.0
+	actor.set_shadows(false)
+	actor.set_motion(true, 0.48)
+	B.light(actor, Vector3(0,1.42,-0.52), Color("a3c8be"), 0.65, 2.4)
+	var tw := actor.create_tween()
+	tw.tween_property(actor, "position:x", 5.0, 5.5)
 	tw.tween_callback(func():
-		props.erase(fig)
-		if is_instance_valid(fig):
-			fig.queue_free()
+		actor.set_motion(false)
+		if audio != null: audio.at("sc_breath",actor.position + Vector3.UP,0.75)
 	)
-	return fig
+	tw.tween_interval(1.25)
+	tw.tween_property(actor, "rotation:z", -0.33, 0.25)
+	tw.tween_interval(1.0)
+	tw.tween_callback(func():
+		props.erase(actor)
+		actor.queue_free()
+	)
 
 func _prop(kind: String) -> Node3D:
 	var g := Node3D.new()
@@ -179,7 +208,7 @@ func _prop(kind: String) -> Node3D:
 	return g
 
 # 每帧驱动：人影朝向玩家、缓慢摇晃、被靠近或超时后消失。
-func tick(delta: float, player_pos: Vector3) -> void:
+func tick(delta: float, player_pos: Vector3, camera: Camera3D) -> void:
 	clock += delta
 	for i in range(watchers.size() - 1, -1, -1):
 		var w: Dictionary = watchers[i]
@@ -190,12 +219,14 @@ func tick(delta: float, player_pos: Vector3) -> void:
 		w.ttl -= delta
 		var d: Vector3 = n.global_position - player_pos
 		d.y = 0.0
-		if w.ttl <= 0.0 or d.length() < 4.4:
+		if camera.is_position_in_frustum(n.global_position + Vector3.UP * 1.4):
+			w.seen += delta
+		if w.ttl <= 0.0 or (w.seen >= 2.5 and d.length() < 2.5):
 			if audio != null and d.length() < 4.4:
 				audio.at("extra_whisper", n.global_position + Vector3.UP * 1.4, 0.5, 300)
 			props.erase(n)
 			n.queue_free()
 			watchers.remove_at(i)
 			continue
-		n.rotation.y = atan2(d.x, d.z)
+		n.rotation.y = atan2(-d.x, -d.z)
 		n.rotation.z = sin(clock * 1.6 + float(w.phase)) * 0.024

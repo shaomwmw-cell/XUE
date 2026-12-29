@@ -40,6 +40,7 @@ class AccessStub:
 
 var building_name := "住院楼"
 var access := AccessStub.new()
+var calls := preload("res://scripts/night_calls.gd").new()
 var horror = preload("res://scripts/horror_fx.gd").new()
 var anomalies = preload("res://scripts/anomaly_fx.gd").new()
 var phone := preload("res://scripts/touch_deck.gd").wanted()
@@ -296,6 +297,7 @@ func _build(progress := Callable()) -> void:
 	_furnish(room, dark_wood, metal)
 	if progress.is_valid(): await progress.call(70, "放置病历与钥匙")
 	_build_items(room)
+	calls.build(room, interactables, 1)
 	_apply_story_setup()
 	horror.setup(room, audio)
 	anomalies.setup(self, room, audio, ANOM_DEFS)
@@ -512,6 +514,7 @@ func _unlocked(ref: Dictionary) -> bool:
 	return true
 
 func _refresh_gates() -> void:
+	calls.refresh(flags)
 	for it in interactables:
 		var node = it.get("node", null)
 		if node != null and is_instance_valid(node):
@@ -574,8 +577,7 @@ func _after_progress(id: String) -> void:
 func _scare_in_front(camera: Camera3D, delay: float, msg: String) -> void:
 	if camera == null:
 		return
-	var fp: Vector3 = camera.global_position - camera.global_transform.basis.z * 2.4
-	fp.y = 0.0
+	var fp := horror.open_spot(self, camera)
 	scare_request = {"delay": delay, "pos": fp, "msg": msg}
 
 func _fx_nurse_hum() -> void:
@@ -602,7 +604,7 @@ func _fx_ward_knock() -> void:
 
 func _fx_307_figure() -> void:
 	horror.whisper_at(Vector3(16.8, 1.5, -11.0), 0.55)
-	horror.flash_figure(Vector3(18.9, 0.0, -12.6), PI, 0.18)
+	horror.apparition(Vector3(18.9, 0.0, -12.6), PI, 5.0)
 	horror.stinger("3", 0.5)
 	audio.at("sc_murmur", Vector3(17.2, 1.4, -13.4), 0.42, 300)
 	if signal_observe != null:
@@ -622,7 +624,7 @@ func _fx_musicbox() -> void:
 func _fx_gate_figure() -> void:
 	var gp: Vector3 = doors["gate"]["pos"]
 	horror.slam(Vector3(gp.x, 1.2, gp.z), 0.84)
-	horror.flash_figure(Vector3(gp.x - 1.4, 0.0, gp.z + 0.3), 0.0, 0.2)
+	horror.apparition(Vector3(gp.x - 1.4, 0.0, gp.z + 0.3), 0.0, 5.0)
 	horror.stinger("3", 0.5)
 
 
@@ -730,7 +732,7 @@ func _tick_12(delta: float, camera: Camera3D) -> void:
 		return
 	var ppos := camera.global_position
 	ppos.y = 0.0
-	horror.tick(delta, ppos)
+	horror.tick(delta, ppos, camera)
 	if _intro_pending:
 		_intro_timer += delta
 		if _intro_timer >= 1.8:
@@ -738,13 +740,13 @@ func _tick_12(delta: float, camera: Camera3D) -> void:
 			_narrate("c1_intro")
 	if not _fx_done.has("c1_watch1") and ppos.x > -2.0 and ppos.x < 8.5 and absf(ppos.z) < 1.8:
 		_fx_done["c1_watch1"] = true
-		horror.watcher(Vector3(16.9, 0.0, 0.45), PI, 10.0)
+		horror.apparition(Vector3(16.9, 0.0, 0.45), PI, 10.0)
 		horror_flicker(Vector3(17.6, 3.2, 0.0), 2.0, false)
 		audio.at("extra_whisper", Vector3(12.0, 1.5, 0.2), 0.6, 120)
 		_narrate("c1_figure")
 	if not _fx_done.has("c1_watch2") and collected.has("duty_key") and ppos.x > 15.5 and absf(ppos.z) < 1.8:
 		_fx_done["c1_watch2"] = true
-		horror.watcher(Vector3(23.4, 0.0, 0.8), 0.0, 11.0)
+		horror.apparition(Vector3(23.4, 0.0, 0.8), 0.0, 11.0)
 		horror_flicker(Vector3(23.6, 3.2, 0.0), 2.2, false)
 		_narrate("c1_figure")
 	# 1.20 新增：走廊西段背后脚步 / 307 门口贴脸 / 西端人影 / 病床边贴脸（各只触发一次）
@@ -761,10 +763,14 @@ func _tick_12(delta: float, camera: Camera3D) -> void:
 		if Vector2(ppos.x - wd.x, ppos.z - wd.z).length() < 2.6:
 			_fx_done["c1_jump_307"] = true
 			_scare_in_front(camera, 0.16, "307 的门缝里，有一只眼睛正看着你。")
+	# 取到 307 钥匙走回走廊，迎面出现一个没有手电的“值班人员”。
+	if flags.has("ward_key") and not _fx_done.has("c1_double") and absf(ppos.z) < 1.55 and absf(ppos.x) < 4.0:
+		_fx_done["c1_double"] = true
+		if horror.request_double.is_valid(): horror.request_double.call()
 	if flags.has("ward_key") and not _fx_done.has("c1_watch3"):
 		if ppos.x > -12.5 and ppos.x < -8.5 and absf(ppos.z) < 1.9:
 			_fx_done["c1_watch3"] = true
-			horror.watcher(Vector3(-16.5, 0.0, 0.45), 0.0, 10.0)
+			horror.apparition(Vector3(-16.5, 0.0, 0.45), 0.0, 10.0)
 			horror_flicker(Vector3(-13.0, 3.2, 0.0), 2.0, false)
 			horror.whisper_at(Vector3(-14.5, 1.5, 0.3), 0.55)
 			if signal_observe != null:
@@ -928,7 +934,7 @@ func _build_items(room: Node3D) -> void:
 		"查房栏里，302 两张床都写着「已出院」。日期是今天。\n\n可被褥还是温的，枕头上凹着两个人头的形状。\n\n【旧物档案 3/24：查房记录】", "doc", true, "多出来的童女，转过了头。", true)
 	# 护士站：交班本、墙上钥匙板
 	_item(room, "nurse_log", Vector3(0.95, 0.8, 9.05), "ledger", 0.12, "翻开护士交班本", "护士站 · 交班本",
-		"22:40　307 床按铃，无人应答。钥匙还挂在墙上，谁也没去开。\n23:15　307 床又按铃。护士长说：别理它。\n00:00　307 床的铃，一直响到换班。\n\n交班本最后一页写着一行小字：「去 307 看看，钥匙在墙上。」", "doc", false)
+		"22:40　307 床按铃，无人应答。钥匙还挂在墙上，谁也没去开。\n23:15　307 床又按铃。护士长说：别理它。\n00:00　307 床的铃，一直响到换班。\n\n交班本最后一页写着一行小字：「去 307 看看，钥匙在墙上。」\n\n附注：301 和污洗间的床铃都在响。复位后，请接通护士站墙上的总机。", "doc", false)
 	_item(room, "ward_key", Vector3(4.6, 1.24, 4.87), "keyboard", 0.0, "取下钥匙板上的 307 钥匙", "307 病房钥匙",
 		"钥匙牌上写着「307」。铜片被摸得发亮，像是被人反复取下来又挂回去。\n\n【获得：307 病房钥匙】可打开走廊北侧的 307 病房。", "key", false)
 	# 307 病房：床头柜里的值班钥匙
@@ -1058,6 +1064,9 @@ func interact(player_pos: Vector3, look_dir: Vector3, eye_height := 1.66) -> voi
 	var fd := Vector3(look_dir.x, 0, look_dir.z).normalized()
 	if best["type"] == "item":
 		var it = best["ref"]
+		if it.kind == "call":
+			calls.press(it.call_index, flags)
+			return
 		flags[it["id"]] = true
 		if it["kind"] == "key":
 			collected.append(it["id"])
@@ -1078,7 +1087,6 @@ func interact(player_pos: Vector3, look_dir: Vector3, eye_height := 1.66) -> voi
 				if not is_blocked(candidate.x, candidate.z) and not is_blocked(candidate.x - 0.26, candidate.z) and not is_blocked(candidate.x + 0.26, candidate.z) and not is_blocked(candidate.x, candidate.z - 0.26) and not is_blocked(candidate.x, candidate.z + 0.26):
 					p = candidate
 					break
-			scare_entity.rotation.y = atan2(player_pos.x - p.x, player_pos.z - p.z)
 			scare_request = {"delay": 0.32, "pos": p, "msg": it["scare_msg"]}
 		if signal_doc != null: signal_doc.call(it["title"], it["text"])
 		_after_progress(str(it["id"]))
@@ -1109,14 +1117,17 @@ func interact(player_pos: Vector3, look_dir: Vector3, eye_height := 1.66) -> voi
 func _build_scare_entity(room: Node3D) -> void:
 	scare_entity = B.scare_figure(room, Vector3.ZERO)
 	scare_entity.visible = false
+	B.light(scare_entity, Vector3(0,1.6,0.5), Color("96c9c7"), 0.46, 2.2)
 
 func _trigger_scare(pos: Vector3, msg: String) -> void:
-	if scare_entity == null: return
+	if signal_scare != null: signal_scare.call(msg, pos)
+
+func show_scare(pos: Vector3, yaw: float) -> void:
 	scare_entity.position = pos
+	scare_entity.rotation.y = yaw
 	scare_entity.visible = true
-	scare_timer = 0.79
+	scare_timer = 5.0
 	audio.at("impact", pos + Vector3.UP * 1.33, 0.83, 1400)
-	if signal_scare != null: signal_scare.call(msg)
 
 func export_state()->Dictionary:
 	var doors_open:Dictionary={}

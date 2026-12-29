@@ -33,6 +33,7 @@ const GRID := [
 var access:=preload("res://scripts/night_access.gd").new()
 var phone:=preload("res://scripts/touch_deck.gd").wanted()
 var shift:=preload("res://scripts/after_hours.gd").new()
+var calls := preload("res://scripts/night_calls.gd").new()
 var horror=preload("res://scripts/horror_fx.gd").new()
 var anomalies=preload("res://scripts/anomaly_fx.gd").new()
 var staged:Dictionary={}
@@ -413,6 +414,7 @@ func _build(progress := Callable()) -> void:
 	if progress.is_valid():await progress.call(69,"登记门禁")
 	_build_doors(room)
 	_build_items(room)
+	calls.build(room, interactables, 0)
 	if progress.is_valid():await progress.call(74,"整理病历")
 	rounds.build(room,interactables)
 	if progress.is_valid():await progress.call(78,"核对夜班记录")
@@ -1321,6 +1323,7 @@ func _unlocked(ref: Dictionary) -> bool:
 	return true
 
 func _refresh_gates() -> void:
+	calls.refresh(flags)
 	for it in interactables:
 		var ok := _unlocked(it)
 		var vis := ok and not bool(it.get("taken", false))
@@ -1393,8 +1396,7 @@ func _after_progress(id: String) -> void:
 func _scare_in_front(camera: Camera3D, delay: float, msg: String) -> void:
 	if camera == null:
 		return
-	var fp: Vector3 = camera.global_position - camera.global_transform.basis.z * 2.4
-	fp.y = 0.0
+	var fp := horror.open_spot(self, camera)
 	scare_request = {"delay": delay, "pos": fp, "msg": msg}
 
 func _fx_hall_hum() -> void:
@@ -1430,7 +1432,7 @@ func _fx_duty_lure() -> void:
 		signal_observe.call("值班室的方向，传来一声很重的关门声。")
 
 func _fx_duty_figure() -> void:
-	horror.flash_figure(Vector3(_wx(17.4), 0.0, _wz(10.4)), PI, 0.18)
+	horror.apparition(Vector3(_wx(17.4), 0.0, _wz(10.4)), PI, 5.0)
 	horror.stinger("3", 0.5)
 	horror.whisper_at(Vector3(_wx(17.8), 1.5, _wz(10.3)), 0.5)
 	if signal_observe != null:
@@ -1439,7 +1441,7 @@ func _fx_duty_figure() -> void:
 func _fx_gate_cue() -> void:
 	var gp: Vector3 = doors["back_corridor"]["pos"]
 	horror.slam(Vector3(gp.x, 1.2, gp.z), 0.86)
-	horror.flash_figure(Vector3(gp.x, 0.0, gp.z + 1.3), 0.0, 0.22)
+	horror.apparition(Vector3(gp.x, 0.0, gp.z + 1.3), 0.0, 5.0)
 	horror.stinger("3", 0.55)
 
 
@@ -1558,7 +1560,7 @@ func _tick_12(delta: float, camera: Camera3D) -> void:
 		return
 	var ppos := camera.global_position
 	ppos.y = 0.0
-	horror.tick(delta, ppos)
+	horror.tick(delta, ppos, camera)
 	if _intro_pending:
 		_intro_timer += delta
 		if _intro_timer >= 1.8:
@@ -1567,14 +1569,14 @@ func _tick_12(delta: float, camera: Camera3D) -> void:
 	if not _fx_done.has("c0_watch1") and flags.has("handover"):
 		if ppos.x > -31.0 and ppos.x < -13.5 and ppos.z > -8.2 and ppos.z < 3.6:
 			_fx_done["c0_watch1"] = true
-			horror.watcher(Vector3(-28.8, 0.0, -1.0), 0.0, 10.0)
+			horror.apparition(Vector3(-28.8, 0.0, -1.0), 0.0, 10.0)
 			horror_flicker(Vector3(-27.0, 3.2, -3.0), 2.0, false)
 			audio.at("extra_whisper", Vector3(-26.0, 1.5, -2.0), 0.6, 120)
 			_narrate("c0_figure")
 	if not _fx_done.has("c0_watch2") and collected.has("badge"):
 		if ppos.z > 9.2 and ppos.z < 16.0 and ppos.x > -6.0 and ppos.x < 10.0:
 			_fx_done["c0_watch2"] = true
-			horror.watcher(Vector3(-1.6, 0.0, 15.9), PI, 11.0)
+			horror.apparition(Vector3(-1.6, 0.0, 15.9), PI, 11.0)
 			horror_flicker(Vector3(-1.6, 3.2, 14.0), 2.2, false)
 			_narrate("c0_figure2")
 	# 1.20 新增：候诊区背后脚步 / 值班室贴脸 / 后廊铁门贴脸（各只触发一次）
@@ -1630,7 +1632,7 @@ func _build_items(room: Node3D) -> void:
 	var specs := [
 		{"id": "register", "c": 3.5, "r": 0.65, "y": 1.08, "kind": "doc", "mat": paper_mat, "scale": Vector3(0.34, 0.025, 0.44),
 		 "title": "旧挂号簿 · 1993年7月14日",
-		 "text": "最后一页被整齐撕去，只留下压痕。借着光能辨认出三个字：「周明远」。\n\n页边有一行护士用红笔写的备注：\n「03:00 后，别让任何人坐 307 的电梯。」\n\n你摸了摸口袋——你的工牌上，正是这个名字。",
+		 "text": "最后一页被整齐撕去，只留下压痕。借着光能辨认出三个字：「周明远」。\n\n页边有一行护士用红笔写的备注：\n「03:00 后，别让任何人坐 307 的电梯。」\n\n你摸了摸口袋——你的工牌上，正是这个名字。\n\n值班须知：大厅取号、候诊区叫号、处置室销号。红灯亮着的机器还在等你。",
 		 "hint": "翻看柜台上的旧挂号簿"},
 		{"id": "prescription", "c": 3.6, "r": 10.8, "y": 0.84, "kind": "doc", "mat": paper_mat, "scale": Vector3(0.28, 0.02, 0.36),
 		 "title": "配药单 · 编号 0300",
@@ -1746,16 +1748,17 @@ func _item_carrier(g: Node3D, id: String, mat: Material, scale: Vector3) -> void
 func _build_scare_entity(room: Node3D) -> void:
 	scare_entity = B.scare_figure(room, Vector3.ZERO)
 	scare_entity.visible = false
+	B.light(scare_entity, Vector3(0,1.6,0.5), Color("96c9c7"), 0.46, 2.2)
 
 func _trigger_scare(pos: Vector3, msg: String) -> void:
-	if scare_entity == null:
-		return
+	if signal_scare != null: signal_scare.call(msg, pos)
+
+func show_scare(pos: Vector3, yaw: float) -> void:
 	scare_entity.position = pos
+	scare_entity.rotation.y = yaw
 	scare_entity.visible = true
-	scare_timer = 0.79
-	audio.at("impact",pos+Vector3.UP*1.33,0.83,1400)
-	if signal_scare != null:
-		signal_scare.call(msg)
+	scare_timer = 5.0
+	audio.at("impact", pos + Vector3.UP * 1.33, 0.83, 1400)
 
 # 取景和执行只走同一个准星解析器；距离相近时优先靠近视线的物品。
 func _clear_path(eye:Vector3,target:Vector3,kind:String)->bool:
@@ -1857,6 +1860,9 @@ func interact(player_pos:Vector3,look_dir:Vector3,eye_height:=1.66)->void:
 	var fd:=Vector3(look_dir.x,0,look_dir.z).normalized()
 	if best["type"] == "item":
 		var it = best["ref"]
+		if it.kind == "call":
+			calls.press(it.call_index, flags)
+			return
 		if it.has("observe"):
 			flags[it["id"]] = true
 			audio.at("paper",it.pos,0.78)
@@ -1916,7 +1922,6 @@ func interact(player_pos:Vector3,look_dir:Vector3,eye_height:=1.66)->void:
 				if not is_blocked(candidate.x,candidate.z) and not is_blocked(candidate.x-0.26,candidate.z) and not is_blocked(candidate.x+0.26,candidate.z) and not is_blocked(candidate.x,candidate.z-0.26) and not is_blocked(candidate.x,candidate.z+0.26):
 					p=candidate
 					break
-			scare_entity.rotation.y=atan2(player_pos.x-p.x,player_pos.z-p.z)
 			scare_request={"delay":0.32,"pos":p,"msg":it.scare_msg}
 		if signal_doc != null:
 			signal_doc.call(it["title"], it["text"])

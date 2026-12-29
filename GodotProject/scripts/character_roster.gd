@@ -41,17 +41,17 @@ const ENTRIES := [
 	{"id": "m_reaper", "name": "死神", "sub": "恐怖 · 黑袍斗篷", "style": "horror", "src": "mint.gg · Grim Reaper", "license": "CC0", "file": "m_reaper/m_reaper.glb", "h": 1.88, "yaw": FACE_GAME},
 	{"id": "m_necro", "name": "兜帽死灵法师", "sub": "恐怖 · 骨科亡灵", "style": "horror", "src": "mint.gg · Hooded Necromancer", "license": "CC0", "file": "m_necro/m_necro.glb", "h": 1.80, "yaw": FACE_GAME},
 	{"id": "m_doll", "name": "鬼瓷娃娃", "sub": "恐怖 · 瓷偶", "style": "horror", "src": "mint.gg · Creepy Porcelain Doll", "license": "CC0", "file": "m_doll/m_doll.glb", "h": 1.25, "yaw": FACE_GAME},
-	{"id": "m_skeleton", "name": "万圣骷髅", "sub": "恐怖 · 骨架", "style": "horror", "src": "mint.gg · Halloween Skeleton", "license": "CC0", "file": "m_skeleton/m_skeleton.glb", "h": 1.78, "yaw": 0.0},
+	{"id": "m_skeleton", "name": "万圣骷髅", "sub": "恐怖 · 骨架", "style": "horror", "src": "mint.gg · Halloween Skeleton", "license": "CC0", "file": "m_skeleton/m_skeleton.glb", "h": 1.78, "yaw": FACE_GAME},
 	# ---- 方块（Vuena · CC0，带动作） ----
 	{"id": "vu_ghost", "name": "方块幽灵", "sub": "方块 · 飘浮", "style": "blocky", "src": "Vuena CC0 Starter · monster_03_ghost", "license": "CC0", "file": "vu_ghost/vu_ghost.glb", "h": 1.55, "lift": -0.05, "yaw": FACE_GAME},
-	{"id": "vu_skeleton", "name": "方块骷髅", "sub": "方块 · 持剑", "style": "blocky", "src": "Vuena CC0 Starter · monster_10_skeleton", "license": "CC0", "file": "vu_skeleton/vu_skeleton.glb", "h": 1.60, "yaw": 0.0},
+	{"id": "vu_skeleton", "name": "方块骷髅", "sub": "方块 · 持剑", "style": "blocky", "src": "Vuena CC0 Starter · monster_10_skeleton", "license": "CC0", "file": "vu_skeleton/vu_skeleton.glb", "h": 1.60, "yaw": FACE_GAME},
 	{"id": "vu_pumpkin", "name": "南瓜头", "sub": "方块 · 南瓜灯", "style": "blocky", "src": "Vuena CC0 Starter · monster_01_pumpkinhead", "license": "CC0", "file": "vu_pumpkin/vu_pumpkin.glb", "h": 1.70, "yaw": FACE_GAME},
 	{"id": "vu_blocky_zombie", "name": "方块丧尸", "sub": "方块 · 丧尸", "style": "blocky", "src": "Vuena CC0 Starter · blocky_09_zombie", "license": "CC0", "file": "vu_blocky_zombie/vu_blocky_zombie.glb", "h": 1.70, "yaw": FACE_GAME},
 	# ---- 低模（KayKit · CC0，带动作） ----
 	{"id": "kk_warrior", "name": "骷髅战士", "sub": "低模 · 持斧", "style": "lowpoly", "src": "KayKit Character Pack: Skeletons", "license": "CC0", "file": "kk_warrior/kk_warrior.glb", "h": 1.58, "fit": 0.851, "yaw": FACE_GAME},
 	{"id": "kk_rogue", "name": "骷髅盗贼", "sub": "低模 · 双匕", "style": "lowpoly", "src": "KayKit Character Pack: Skeletons", "license": "CC0", "file": "kk_rogue/kk_rogue.glb", "h": 1.55, "fit": 1.444, "lift": -0.772, "yaw": FACE_GAME},
 	{"id": "kk_mage", "name": "骷髅法师", "sub": "低模 · 法杖", "style": "lowpoly", "src": "KayKit Character Pack: Skeletons", "license": "CC0", "file": "kk_mage/kk_mage.glb", "h": 1.55, "lift": -0.254, "yaw": FACE_GAME},
-	{"id": "kk_minion", "name": "骷髅小兵", "sub": "低模 · 小个子", "style": "lowpoly", "src": "KayKit Character Pack: Skeletons", "license": "CC0", "file": "kk_minion/kk_minion.glb", "h": 1.40, "fit": 1.02, "yaw": 0.0},
+	{"id": "kk_minion", "name": "骷髅小兵", "sub": "低模 · 小个子", "style": "lowpoly", "src": "KayKit Character Pack: Skeletons", "license": "CC0", "file": "kk_minion/kk_minion.glb", "h": 1.40, "fit": 1.02, "yaw": FACE_GAME},
 	{"id": "kka_knight", "name": "冒险者 · 骑士", "sub": "低模 · 板甲", "style": "lowpoly", "src": "KayKit Character Pack: Adventurers", "license": "CC0", "file": "kka_knight/kka_knight.glb", "h": 1.62, "fit": 1.418, "lift": -0.758, "yaw": FACE_GAME},
 	{"id": "kka_rogue", "name": "冒险者 · 兜帽盗贼", "sub": "低模 · 兜帽", "style": "lowpoly", "src": "KayKit Character Pack: Adventurers", "license": "CC0", "file": "kka_rogue/kka_rogue.glb", "h": 1.58, "fit": 1.28, "lift": -0.433, "yaw": FACE_GAME},
 ]
@@ -111,8 +111,12 @@ static func current() -> Dictionary:
 
 # ---------------- helpers ----------------
 
+# 默认医生沿用原生第一人称，预览和队友视角共用带骨骼的男医生模型。
+static func model_id(id: String) -> String:
+	return "rb_med_m" if id == DEFAULT_ID else id
+
 static func thumb_path(id: String) -> String:
-	var p := THUMB_DIR + id + ".png"
+	var p := THUMB_DIR + model_id(id) + ".png"
 	return p if ResourceLoader.exists(p) else ""
 
 static func _resolve(rel: String) -> String:
@@ -194,6 +198,11 @@ static func make_model(id: String, parent: Node3D, opts: Dictionary = {}) -> Nod
 	var ctr := box.get_center()
 	wrap.scale = Vector3.ONE * s
 	wrap.position = Vector3(-ctr.x * s, -box.position.y * s + float(e.get("lift", 0.0)), -ctr.z * s)
+	# FBX 的包围盒包含骨架辅助节点，中心与实际脚底相差接近一米。
+	if id.begins_with("rb_"):
+		wrap.position.z -= 0.85 if id == "rb_med_f" else 0.90
+	elif id == "vu_ghost":
+		wrap.position.z += 0.29
 	parent.add_child(wrap)
 	_tune(wrap, e, opts)
 	wrap.set_meta("char_id", id)
@@ -221,6 +230,3 @@ static func _tune(wrap: Node3D, e: Dictionary, opts: Dictionary) -> void:
 						break
 				if override != "":
 					mi.set_surface_override_material(si, _mat_for(override))
-		if fp:
-			# 第一人称（低头看身体）时用近平面裁切，防止衣袖糊住镜头。
-			pass

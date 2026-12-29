@@ -1,4 +1,5 @@
 shader_type spatial;
+uniform vec3 leather : source_color = vec3(1.0);
 varying vec3 p;
 uniform float press : hint_range(0.0,1.0)=0.;
 void vertex(){
@@ -21,7 +22,7 @@ void fragment(){
 	float thread=1.-smoothstep(.035,.104,abs(seam-.53));
 	float stitches=thread*step(-.15,cos(theta*84.))*finger;
 	float edge=pow(1.-max(0.,dot(NORMAL,VIEW)),3.);
-	ALBEDO=(vec3(.069,.049,.024)*stitches+COLOR.rgb*(.85+.2*wear+.29*grain+.08*nap+.25*edge))*vec3(.70,.75,.80);
+	ALBEDO=(vec3(.069,.049,.024)*stitches+leather*(.85+.2*wear+.29*grain+.08*nap+.25*edge))*vec3(.70,.75,.80);
 	ROUGHNESS=.76-.15*wear+.1*grain;
 	SPECULAR=.21;
 	RIM=.06;

@@ -491,7 +491,7 @@ func _relay_dispatch(from: int, d: Array) -> void:
 	var kind := str(d[0]) if d.size() > 0 else ""
 	if kind == "pose":
 		if d.size() >= 8 and on_pose.is_valid():
-			on_pose.call(from, Vector3(float(d[1]), float(d[2]), float(d[3])), float(d[4]), float(d[5]), bool(d[6]), bool(d[7]), false)
+			on_pose.call(from, Vector3(float(d[1]), float(d[2]), float(d[3])), float(d[4]), float(d[5]), bool(d[6]), bool(d[7]), false, str(d[8]) if d.size() >= 9 else "default")
 	elif kind == "inter":
 		if d.size() >= 8 and on_interact.is_valid():
 			on_interact.call(from, Vector3(float(d[1]), float(d[2]), float(d[3])), Vector3(float(d[4]), float(d[5]), float(d[6])), float(d[7]))
@@ -624,11 +624,15 @@ func send_interact(p: Vector3, d: Vector3, e: float) -> void:
 	if mode == "relay":
 		_relay_send(["inter", p.x, p.y, p.z, d.x, d.y, d.z, e])
 		return
-	rpc("net_interact", my_id, p, d, e)
+	rpc_id(0 if is_host else 1, "net_interact", my_id, p, d, e)
 
 
 @rpc("any_peer", "call_remote", "reliable")
 func net_interact(sender: int, p: Vector3, d: Vector3, e: float) -> void:
+	if is_host:
+		sender = get_multiplayer().get_remote_sender_id()
+	elif get_multiplayer().get_remote_sender_id() != 1:
+		return
 	_apply_interact(sender, p, d, e)
 	if is_host and mode != "relay":
 		for id in get_multiplayer().get_peers():
@@ -641,21 +645,25 @@ func _apply_interact(sender: int, p: Vector3, d: Vector3, e: float) -> void:
 
 
 # ---- 位姿（10Hz，unreliable） ----
-func send_pose(p: Vector3, yaw: float, pitch: float, flash: bool, crouch: bool) -> void:
+func send_pose(p: Vector3, yaw: float, pitch: float, flash: bool, crouch: bool, skin: String = "default") -> void:
 	if not active: return
 	if mode == "relay":
-		_relay_send(["pose", p.x, p.y, p.z, yaw, pitch, flash, crouch])
+		_relay_send(["pose", p.x, p.y, p.z, yaw, pitch, flash, crouch, skin])
 		return
-	rpc("net_pose", my_id, p, yaw, pitch, flash, crouch)
+	rpc_id(0 if is_host else 1, "net_pose", my_id, p, yaw, pitch, flash, crouch, skin)
 
 
-@rpc("any_peer", "call_remote", "unreliable")
-func net_pose(sender: int, p: Vector3, yaw: float, pitch: float, flash: bool, crouch: bool) -> void:
-	if on_pose.is_valid(): on_pose.call(sender, p, yaw, pitch, flash, crouch, false)
+@rpc("any_peer", "call_remote", "unreliable_ordered")
+func net_pose(sender: int, p: Vector3, yaw: float, pitch: float, flash: bool, crouch: bool, skin: String = "default") -> void:
+	if is_host:
+		sender = get_multiplayer().get_remote_sender_id()
+	elif get_multiplayer().get_remote_sender_id() != 1:
+		return
+	if on_pose.is_valid(): on_pose.call(sender, p, yaw, pitch, flash, crouch, false, skin)
 	if is_host and mode != "relay":
 		for id in get_multiplayer().get_peers():
 			if int(id) != sender:
-				rpc_id(int(id), "net_pose", sender, p, yaw, pitch, flash, crouch)
+				rpc_id(int(id), "net_pose", sender, p, yaw, pitch, flash, crouch, skin)
 
 
 # ---- 通用事件（惊吓 / 字幕 / 通关） ----
@@ -664,12 +672,17 @@ func send_event(kind: String, text: String) -> void:
 	if mode == "relay":
 		_relay_send(["event", kind, text])
 		return
-	rpc("net_event", my_id, kind, text)
+	rpc_id(0 if is_host else 1, "net_event", my_id, kind, text)
 
 
 @rpc("any_peer", "call_remote", "reliable")
 func net_event(sender: int, kind: String, text: String) -> void:
+	if is_host:
+		sender = get_multiplayer().get_remote_sender_id()
+	elif get_multiplayer().get_remote_sender_id() != 1:
+		return
 	if on_event.is_valid(): on_event.call(sender, kind, text)
+	if kind == "haunt_request": return
 	if is_host and mode != "relay":
 		for id in get_multiplayer().get_peers():
 			if int(id) != sender:

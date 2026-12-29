@@ -26,7 +26,13 @@ var _head_hidden := false
 var _current_clip := ""
 var fp_mode := false
 
-const RX := Vector3(1, 0, 0)
+const StaticRig = preload("res://scripts/static_rig.gd")
+const HeadLook = preload("res://scripts/head_look.gd")
+var look: HeadLook
+var _stride_axes := {}
+var _direction := Vector2(0, -1)
+var _crouch := 0.0
+var _floating := false
 
 func setup(id: String, opts: Dictionary = {}) -> bool:
 	char_id = id
@@ -34,7 +40,7 @@ func setup(id: String, opts: Dictionary = {}) -> bool:
 	if entry.is_empty():
 		return false
 	fp_mode = bool(opts.get("fp", false))
-	model = CharacterRoster.make_model(id, self, opts)
+	model = CharacterRoster.make_model(CharacterRoster.model_id(id), self, opts)
 	if model == null:
 		return false
 	_model_home = model.position
@@ -42,7 +48,19 @@ func setup(id: String, opts: Dictionary = {}) -> bool:
 	var skels := model.find_children("*", "Skeleton3D", true, false)
 	if skels.size() > 0:
 		skeleton = skels[0] as Skeleton3D
+	elif id.begins_with("m_"):
+		skeleton = StaticRig.bind(model, id, float(entry.h))
+		_floating = id in StaticRig.FLOATING
 	anim = model.find_child("AnimationPlayer", true, false) as AnimationPlayer
+	if skeleton != null:
+		_scan_bones()
+		look = HeadLook.new()
+		look.head = head_bone
+		look.actor = self
+		if fp_mode:
+			for key in ["arm_l","arm_r"]:
+				if bones.has(key): look.arms.append(bones[key])
+		skeleton.add_child(look)
 	if anim != null:
 		var names := anim.get_animation_list()
 		anim_idle = _pick(names, ["Idle", "idle", "Idle_B"])
@@ -51,9 +69,9 @@ func setup(id: String, opts: Dictionary = {}) -> bool:
 	if anim_idle != "" or anim_walk != "":
 		mode = "anim"
 		anim.play(anim_idle if anim_idle != "" else anim_walk)
-		anim.animation_finished.connect(_on_clip_done)
+		for clip in [anim_idle, anim_walk, anim_run]:
+			if clip != "": anim.get_animation(clip).loop_mode = Animation.LOOP_LINEAR
 	elif skeleton != null:
-		_scan_bones()
 		if bones.has("thigh_l") or bones.has("thigh_r") or bones.has("arm_l"):
 			mode = "proc"
 		else:
@@ -68,8 +86,14 @@ static func _pick(names: PackedStringArray, wanted: Array) -> String:
 			return w
 	return ""
 
-func _on_clip_done(_name: StringName) -> void:
-	pass
+func set_pose(pitch: float, crouch: bool, direction: Vector2, delta: float) -> void:
+	_crouch = move_toward(_crouch, float(crouch), delta * 5.0)
+	if direction.length_squared() > 0.01:
+		_direction = direction.normalized()
+	if look != null: look.pitch = clampf(pitch, -0.82, 0.82)
+	var tilt := clampf(pitch, -1.2, 1.2) * 0.20 if not fp_mode else 0.0
+	rotation.x = tilt - _crouch * 0.13
+	scale.y = 1.0 - _crouch * 0.29
 
 func _scan_bones() -> void:
 	var n := skeleton.get_bone_count()
@@ -81,9 +105,9 @@ func _scan_bones() -> void:
 		var nm := skeleton.get_bone_name(i).to_lower()
 		if nm.length() < 3:
 			continue
-		var is_l := side_rx.search(nm) != null
-		var is_r := side_rx_r.search(nm) != null and not is_l
-		if (nm == "head" or nm.ends_with(" head") or nm.ends_with("_head") or nm.ends_with(":head") or nm.contains("c_head")) and not nm.contains("fore"):
+		var is_l := side_rx.search(nm) != null or nm.contains("_left")
+		var is_r := (side_rx_r.search(nm) != null or nm.contains("_right")) and not is_l
+		if (nm == "head" or nm.ends_with(".head") or nm.ends_with(" head") or nm.ends_with("_head") or nm.ends_with(":head") or nm.contains("c_head")) and not nm.contains("fore"):
 			if head_bone < 0:
 				head_bone = i
 		elif nm.contains("thigh") or nm.contains("upperleg") or nm.contains("upleg"):
@@ -111,7 +135,16 @@ func _scan_bones() -> void:
 				bones["spine"] = i
 	for key in bones:
 		_base[key] = skeleton.get_bone_rest(bones[key]).basis.get_rotation_quaternion()
-	_relax_arms()
+	if CharacterRoster.model_id(char_id).begins_with("rb_") or char_id == "shino": _relax_arms()
+	# Rocketbox 和 VRM 的局部弯曲轴不同，按人物坐标计算每个骨骼的轴。
+	var xf := Transform3D.IDENTITY
+	var node: Node3D = skeleton
+	while node != self:
+		xf = node.transform * xf
+		node = node.get_parent()
+	for key in _base:
+		var basis := xf.basis * skeleton.get_bone_global_pose(bones[key]).basis
+		_stride_axes[key] = basis.orthonormalized().inverse()
 
 ## T-pose 绑定的模型（VRM / Rocketbox 等）在 proc 模式下把上臂放下来，
 ## 否则站立时双臂平举很出戏。逐轴试转，取“手部最低且不越过身体中线”的姿势。
@@ -175,10 +208,7 @@ func set_head_hidden(hide: bool) -> void:
 	if skeleton == null or head_bone < 0 or hide == _head_hidden:
 		return
 	_head_hidden = hide
-	if hide:
-		skeleton.set_bone_pose_scale(head_bone, Vector3(0.001, 0.001, 0.001))
-	else:
-		skeleton.set_bone_pose_scale(head_bone, Vector3.ONE)
+	look.hidden = hide
 
 func has_head_bone() -> bool:
 	return head_bone >= 0
@@ -219,7 +249,7 @@ func _tick_anim(delta: float) -> void:
 			base_speed = lerpf(0.75, 1.45, clampf((_ratio - 0.3) / 0.4, 0.0, 1.0))
 		elif clip == anim_run:
 			base_speed = lerpf(0.85, 1.25, clampf((_ratio - 0.7) / 0.3, 0.0, 1.0))
-		anim.speed_scale = base_speed
+		anim.speed_scale = -base_speed if _moving and _direction.y > 0.5 else base_speed
 
 func _tick_proc(delta: float) -> void:
 	_breath += delta
@@ -230,6 +260,11 @@ func _tick_proc(delta: float) -> void:
 	if not _moving:
 		_phase = lerpf(_phase, round(_phase / PI) * PI, clampf(delta * 6.0, 0.0, 1.0))
 	var amp := _blend * (0.72 if run else 0.5)
+	if _floating:
+		model.position.y = _model_home.y + 0.05 + 0.05 * sin(_breath * 2.8) + _blend * 0.07
+		amp = 0.0
+	elif char_id in StaticRig.LONG_SKIRT:
+		amp *= 0.56
 	var sw := sin(_phase) * amp
 	var breath := sin(_breath * 1.7) * 0.012
 	if skeleton == null:
@@ -247,7 +282,14 @@ func _tick_proc(delta: float) -> void:
 			"arm_l": ang = -sw * 0.62 + breath
 			"arm_r": ang = sw * 0.62 - breath
 			"spine": ang = 0.035 * _blend + breath * 0.4
-		skeleton.set_bone_pose_rotation(bones[key], bq * Quaternion(RX, ang))
+		var axis := Vector3.RIGHT
+		if key.begins_with("thigh"):
+			axis = Vector3(-_direction.y, 0, _direction.x)
+			ang += _crouch * 0.46 * axis.x
+		elif key.begins_with("shin"):
+			ang = -ang - _crouch * 0.78
+		var local_axis: Vector3 = _stride_axes[key] * axis
+		skeleton.set_bone_pose_rotation(bones[key], bq * Quaternion(local_axis.normalized(), ang))
 
 func _tick_static(delta: float) -> void:
 	_breath += delta

@@ -50,6 +50,11 @@ signal flash_changed(on: bool)
 var hand_view: SubViewport
 var switch_cap: MeshInstance3D
 var indicator: StandardMaterial3D
+var twill := ShaderMaterial.new()
+var wrist_detail: Node3D
+var palm := MeshInstance3D.new()
+var grip_detail: MeshInstance3D
+var cuff_mesh: MeshInstance3D
 var suede:=ShaderMaterial.new()
 var press_elapsed:=1.0
 var use_elapsed:=1.0
@@ -61,6 +66,7 @@ var spill: OmniLight3D
 var leg_l: Node3D
 var leg_r: Node3D
 # 1.18：人物外观（花名册）/ 第一人称手电姿态与步态。1.19 起固定第一人称，不提供第三人称视角。
+var body_mount := Node3D.new()
 var proc_body: Node3D
 var self_actor: CharacterActor = null
 var char_id := "default"
@@ -125,12 +131,11 @@ func _build_body() -> void:
 	sleeve.rotation = Vector3(0.49,0.18,0)
 	var cuff:=MeshInstance3D.new()
 	cuff.mesh=preload("res://assets/models/storm_cuff.res")
-	var twill:=ShaderMaterial.new()
+	cuff_mesh = cuff
 	twill.shader=preload("res://scripts/tailored.gdshader")
 	cuff.material_override=twill
 	sleeve.add_child(cuff)
 	# 一体曲面握持网格，内侧按筒身半径留空。
-	var palm := MeshInstance3D.new()
 	palm.mesh = preload("res://assets/models/patrol_grip.res")
 	suede.shader=preload("res://scripts/suede.gdshader")
 	palm.material_override=suede
@@ -186,6 +191,7 @@ func _build_body() -> void:
 	# 腿跟随身体朝向而非相机俯仰，脚底固定在地面上。
 	legs = Node3D.new()
 	add_child(legs)
+	legs.add_child(body_mount)
 	proc_body = Node3D.new()
 	proc_body.name = "ProceduralBody"
 	legs.add_child(proc_body)
@@ -238,7 +244,7 @@ func _build_body() -> void:
 		for i in 4:
 			B.tube(leg,0.003,Vector3(-0.032,0.146-i*0.009,-0.068-i*0.012),Vector3(0.032,0.146-i*0.009,-0.068-i*0.012),sole,8)
 	# 低头看地时第一人称自己的身体会挡住手电，在地面投下一大片阴影：
-	# 自己的身体不参与手电投影；同时低头超过约 30° 时隐藏腿部/前襟，避免一团衣服糊在画面下方。
+	# 自己的身体不参与手电投影。
 	for body_mi in legs.find_children("*","MeshInstance3D",true,false):
 		body_mi.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
@@ -251,10 +257,84 @@ func setup(w: Node3D, a: AudioGen) -> void:
 	set_character(CharacterRoster.current_id())
 	_apply_view_mode(false)
 
-## 切换外观：只有带头骨（可隐藏头部）的模型才能在第一人称低头时显示自己的身体；
-## 无头骨（静态网格）的模型第一人称仍用原生白大褂+裤腿，避免露出无法隐藏的头部。
+# 袖口、手套与护腕按服装区分，手电握持点、按键和拇指动作共享。
+const OUTFITS := {
+	"rb_med_m":["e8e6da","c5b092"], "rb_med_f":["ecf5f6","9bd4d7"], "rb_security":["293040","303136"],
+	"m_zombie_man":["91725a","868875"], "m_zombie_woman":["c6c4b1","868778"],
+	"shino":["30314d","ebc5ae"], "m_anime_ghost":["c7e5f4","c6ebef"],
+	"m_anime_vampire":["801c39","eccbd1"], "m_anime_demon":["772033","a42c39"],
+	"m_white_dress":["e1e3dc","bdc6bf"], "m_ghost":["d1dfed","e4eef6"],
+	"m_reaper":["292736","c4b6a0"], "m_necro":["563760","808276"],
+	"m_doll":["891f32","ecd4c3"], "m_skeleton":["c5b790","dfceac"],
+	"vu_ghost":["dce4ef","e1edff"], "vu_skeleton":["363440","eee8dc"],
+	"vu_pumpkin":["854b26","ee963d"], "vu_blocky_zombie":["556c89","89a858"],
+	"kk_warrior":["714333","d8c18f"], "kk_rogue":["6a2030","d9c49e"],
+	"kk_mage":["852547","ebd4b6"], "kk_minion":["ac6044","d9b999"],
+	"kka_knight":["7b8a9a","4a515b"], "kka_rogue":["126654","6b452d"]
+}
+
+func _dress_hands(id: String) -> void:
+	var colors: Array = OUTFITS.get(id, ["637c78","584637"])
+	twill.set_shader_parameter("fabric", Color(colors[0]))
+	suede.set_shader_parameter("leather", Color(colors[1]))
+	if wrist_detail != null: wrist_detail.queue_free()
+	wrist_detail = Node3D.new()
+	cuff_mesh.add_child(wrist_detail)
+	var style := str(CharacterRoster.find(id).get("style", "duty"))
+	var trim := B.m("trim", Color(colors[1]), 0.65)
+	var axis := Vector3(PI/2, 0, 0)
+	_fit_grip(id, style, trim)
+	if style == "blocky":
+		B.box(wrist_detail, Vector3(0.121,0.121,0.110), Vector3(0,0,0.058), B.m("block", Color(colors[0])))
+	elif style == "lowpoly" or id == "rb_security":
+		var metal := B.m("guard", Color("977343"), 0.42, 0.58)
+		B.cyl(wrist_detail, 0.064, 0.053, Vector3(0,0,0.036), metal, 10, axis)
+		for i in 8:
+			var a := i * TAU / 8.0
+			B.sph(wrist_detail, 0.004, Vector3(0.062*cos(a),0.062*sin(a),0.037), trim)
+	elif style != "duty":
+		for z in [0.014,0.026]:
+			B.torus(wrist_detail, 0.059, 0.0025, Vector3(0,0,z), trim, axis)
+
+# 骨指和方块手沿筒身弯曲。合并为一张网格，避免每个指节增加一次绘制。
+func _fit_grip(id: String, style: String, mat: Material) -> void:
+	if grip_detail != null:
+		grip_detail.queue_free()
+		grip_detail = null
+	var bone := id == "m_skeleton" or id.begins_with("kk_") or id == "m_reaper"
+	palm.visible = not bone and style != "blocky"
+	if palm.visible: return
+	var parts := Node3D.new()
+	if bone:
+		for i in 4:
+			var z := -0.028 + i * 0.022
+			var prev := Vector3(0.033, -0.058, 0.08)
+			for v in [Vector2(0.041,-0.032),Vector2(0.012,-0.049),Vector2(-0.029,-0.041),Vector2(-0.05,-0.009),Vector2(-0.045,0.018)]:
+				var tip := Vector3(v.x, v.y, z)
+				B.tube(parts, 0.0065, prev, tip, mat, 8)
+				B.sph(parts, 0.0086, tip, mat)
+				prev = tip
+		B.tube(parts,0.010,Vector3(0.033,-0.058,0.08),Vector3(0.051,0.032,0.024),mat)
+		B.tube(parts,0.010,Vector3(0.051,0.032,0.024),Vector3(0.016,0.045,-0.024),mat)
+	else:
+		B.box(parts,Vector3(0.095,0.035,0.095),Vector3(0,-0.049,0.012),mat)
+		B.box(parts,Vector3(0.035,0.078,0.095),Vector3(0.047,-0.012,0.012),mat)
+		B.box(parts,Vector3(0.036,0.042,0.074),Vector3(0.027,0.032,0.011),mat)
+		for z in [-0.023,0.006,0.035]:
+			B.box(parts,Vector3(0.031,0.068,0.026),Vector3(-0.046,-0.017,z),mat)
+	var surface := SurfaceTool.new()
+	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for part in parts.get_children():
+		surface.append_from(part.mesh, 0, part.transform)
+	parts.free()
+	grip_detail = MeshInstance3D.new()
+	grip_detail.mesh = surface.commit()
+	grip_detail.material_override = mat
+	arm_r.add_child(grip_detail)
+
 func set_character(id: String) -> void:
 	char_id = id
+	_dress_hands(id)
 	if self_actor != null and is_instance_valid(self_actor):
 		self_actor.queue_free()
 	self_actor = null
@@ -262,7 +342,12 @@ func set_character(id: String) -> void:
 	if not e.is_empty() and str(e.get("file", "")) != "":
 		var a := CharacterActor.new()
 		a.name = "SelfBody"
-		legs.add_child(a)
+		# 与相机共用脚底中心，上身稍后移，避免从领口向下看到模型内壁。
+		body_mount.scale = Vector3.ONE * (1.80 / float(e.h))
+		var short_body: bool = e.style == "lowpoly" or e.style == "blocky"
+		body_mount.rotation.x = 0.55 if short_body else 0.23
+		body_mount.position.z = -0.12 if short_body else -0.085
+		body_mount.add_child(a)
 		if a.setup(id, {"fp": true}) and a.has_head_bone():
 			self_actor = a
 			a.set_motion(false)
@@ -570,12 +655,12 @@ func _physics_process(delta: float) -> void:
 	legs.rotation.y = yaw
 	if self_actor != null and is_instance_valid(self_actor):
 		self_actor.set_motion(moving and not airborne, move01)
-		self_actor.scale.y = lerpf(self_actor.scale.y, 0.86 if crouching else 1.0, 1.0 - exp(-10.0 * delta))
+		self_actor.set_pose(0.0, crouching, vel_smooth, delta)
 	if proc_body != null and proc_body.visible:
 		proc_body.scale.y = 0.72 if crouching else 1.0
 		leg_l.position.z = sw
 		leg_r.position.z = -sw
-	legs.visible = pitch > (-1.02 if _has_fp_body() else -0.52)
+	legs.visible = true
 
 	var look := -camera.global_transform.basis.z
 	if flash_on:

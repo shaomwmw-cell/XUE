@@ -210,7 +210,7 @@ func _on_stage_input(ev: InputEvent) -> void:
 		_hold = 2.5
 
 func _process(delta: float) -> void:
-	if not visible:
+	if not is_visible_in_tree():
 		return
 	if _hold > 0.0:
 		_hold -= delta
@@ -261,12 +261,12 @@ func _make_card(e: Dictionary) -> void:
 	grid.add_child(b)
 	cards[id] = b
 	# 缩略图
-	var thumb := TextureRect.new()
-	thumb.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	thumb.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	thumb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var tp := CharacterRoster.thumb_path(id)
 	if tp != "":
+		var thumb := TextureRect.new()
+		thumb.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		thumb.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		thumb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		thumb.texture = load(tp) as Texture2D
 		U.put(b, thumb, 8, 6, w - 16, 112)
 	else:
@@ -309,12 +309,13 @@ func _show_preview() -> void:
 	title_name.text = str(e.name)
 	title_sub.text = str(e.sub)
 	info_style.text = "［" + CharacterRoster.style_label(str(e.style)) + "］"
-	info_src.text = "来源：" + str(e.src)
-	info_lic.text = "许可：" + str(e.license)
+	var model_info := CharacterRoster.find(CharacterRoster.model_id(cur_id))
+	info_src.text = "来源：" + str(model_info.src)
+	info_lic.text = "许可：" + str(model_info.license)
 	if preview_actor != null and is_instance_valid(preview_actor):
 		preview_actor.queue_free()
 		preview_actor = null
-	var has_model := str(e.get("file", "")) != ""
+	var has_model := cur_id == CharacterRoster.DEFAULT_ID or str(e.get("file", "")) != ""
 	if not has_model:
 		preview_placeholder.text = "游戏原生外观\n白大褂 · 第一人称手臂与身体"
 		preview_placeholder.visible = true

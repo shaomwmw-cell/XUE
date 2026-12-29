@@ -43,8 +43,10 @@ var vs_speed: OptionButton
 var net: Node
 var remote_players: Dictionary = {}
 var net_remote_event: bool = false
-var remote_event_ms: int = -100000
-var remote_event_sender: int = -1
+var played_scares := {}
+var pending_stations: Array[int] = []
+var pending_scares: Array[Dictionary] = []
+var deferred_face := ""
 var pose_timer: float = 0.0
 var perf_t: float = 0.0
 var room_label: Label
@@ -69,8 +71,11 @@ var _net_pending_state: Dictionary = {}
 var remote_targets: Dictionary = {}
 var _overlays: Array = []
 var _last_vp: Vector2 = Vector2.ZERO
-var continue_button: Button
-var restart_button: Button
+var chapter_panel: Control
+var chapter_note: Label
+var character_thumb: TextureRect
+var character_name: Label
+var pending_chapter := -1
 var pause_help: Button
 var has_save: bool = false
 var _pending_restore: Dictionary = {}
@@ -191,7 +196,9 @@ func _notification(what:int)->void:
 	elif what==NOTIFICATION_WM_GO_BACK_REQUEST:
 		if loading_busy:return
 		if not in_game:
-			if settings_panel.visible:settings_panel.hide()
+			if chapter_panel.visible:chapter_panel.hide()
+			elif character_panel.visible:character_page._close()
+			elif settings_panel.visible:settings_panel.hide()
 			elif multiplayer_panel.visible:multiplayer_panel.hide()
 			else:get_tree().quit()
 		elif doc_panel.visible:_close_doc()
@@ -240,11 +247,9 @@ func _build_menu() -> void:
 	menu.position=Vector2.ZERO
 	menu.size=get_viewport_rect().size
 	var theme:=Theme.new()
-	if phone:
-		# Use the project's bundled CJK font even on devices without Chinese system fonts.
-		var cn:=preload("res://assets/fonts/simhei.ttf")
-		screen_font.fallbacks=[cn]
-		title_font.fallbacks=[cn]
+	var cn:=preload("res://assets/fonts/simhei.ttf")
+	screen_font.fallbacks=[cn]
+	title_font.fallbacks=[cn]
 	theme.default_font=screen_font
 	theme.default_font_size=18
 	menu.theme=theme
@@ -266,51 +271,46 @@ func _build_menu() -> void:
 	U.label(mf,"市 立 第 二 医 院",118,45 if phone else 49,270,36,21 if phone else 17)
 	U.rect(mf,290,54,1,22,Color("d7d4bc66"))
 	U.label(mf,"1993  /  07  /  14",314,45 if phone else 49,240,36,18 if phone else 14,U.MUTED)
-	var title:=U.label(mf,str(ProjectSettings.get_setting("application/config/name")),70,118 if phone else 132,470,130,107)
+	var title:=U.label(mf,str(ProjectSettings.get_setting("application/config/name")),70,98,470,130,107)
 	title.add_theme_font_override("font",title_font)
 	title.add_theme_constant_override("outline_size",2)
 	title.add_theme_color_override("font_outline_color",U.PAPER)
-	var seal:=U.panel(mf,409,144 if phone else 156,39,99,Color("9f2b22"))
+	var seal:=U.panel(mf,409,114,39,112,Color("9f2b22"))
 	seal.rotation_degrees=3
-	var stamp:=U.label(seal,"值\n班\n录",0,0,39,99,23,U.PAPER,HORIZONTAL_ALIGNMENT_CENTER)
+	var stamp:=U.label(seal,"值\n班\n录",0,0,39,112,22,U.PAPER,HORIZONTAL_ALIGNMENT_CENTER)
 	stamp.add_theme_font_override("font",title_font)
-	U.rect(mf,84,273 if not phone else 262,56,2,Color("d65340"))
-	U.label(mf,"N I G H T   S H I F T     /     0 3 : 0 0",156,242 if phone else 254,380,40,19 if phone else 15,Color("d5b698"))
-	U.label(mf,"凌晨三点，正门被铁链锁死。\n只有那盏白灯笼，还在往前飘。",84,300 if phone else 310,520,84,23 if phone else 20,Color("d0d4c9"))
-	start_button=U.button(mf,"单人夜班",84,424 if phone else 426,378,72 if phone else 62,true,27 if phone else 23)
-	start_button.name="Start"
-	U.icon(start_button,"play",24,23 if phone else 19)
-	U.icon(start_button,"arrow",329,23 if phone else 19)
-	start_button.pressed.connect(func():
-		if phone and has_save:_continue_saved()
-		else:_begin()
-	)
-	var row_y:=504 if phone else 502
-	var row_h:=64 if phone else 52
-	var multi:=U.button(mf,"多人联机 · 合作",84,row_y,183,row_h,false,19 if phone else 16)
-	multi.name="Multi"
+	U.rect(mf,84,250,56,2,Color("d65340"))
+	U.label(mf,"N I G H T   S H I F T     /     0 3 : 0 0",156,230,380,40,19 if phone else 15,Color("d5b698"))
+	U.label(mf,"凌晨三点，正门被铁链锁死。\n只有那盏白灯笼，还在往前飘。",84,272,520,84,23 if phone else 20,Color("d0d4c9"))
+	start_button = U.button(mf, "开始夜班", 84, 378, 386, 76, true, 25)
+	start_button.name = "Start"
+	U.icon(start_button, "play", 21, 26)
+	U.icon(start_button, "arrow", 340, 26)
+	start_button.pressed.connect(_start_or_continue)
+	var multi := U.button(mf, "多人联机", 84, 466, 386, 70, false, 23)
+	multi.name = "Multi"
+	U.icon(multi, "pulse", 21, 23, U.TEAL)
+	U.icon(multi, "arrow", 340, 23, U.TEAL)
 	multi.pressed.connect(_open_multiplayer)
-	var config:=U.button(mf,"游戏设置",279,row_y,183,row_h,false,20 if phone else 19)
-	config.name="Config"
+	var chapters := U.button(mf, "章节选择", 84, 548, 187, 64, false, 21)
+	chapters.name = "Chapters"
+	chapters.pressed.connect(_open_chapters)
+	var config := U.button(mf, "游戏设置", 283, 548, 187, 64, false, 21)
+	config.name = "Config"
 	config.pressed.connect(_open_settings)
-	var chapter_btn:=U.button(mf,"第一章 · 住院楼",474,row_y,190,row_h,false,19 if phone else 16)
-	chapter_btn.name="Chapter1"
-	chapter_btn.pressed.connect(_begin_chapter.bind(1))
-	# 有存档时在主按钮下方出现「继续夜班 / 新开一局」，不改变其它按钮位置（兼容模拟器验收坐标）。
-	var cy:=578 if phone else 558
-	var ch:=50 if phone else 40
-	continue_button=U.button(mf,"继续夜班",84,cy,378,ch,false,21 if phone else 17)
-	continue_button.name="Continue"
-	continue_button.visible=false
-	continue_button.pressed.connect(_continue_saved)
-	restart_button=U.button(mf,"新开一局",474,cy,190,ch,false,19 if phone else 16)
-	restart_button.name="Restart"
-	restart_button.visible=false
-	restart_button.pressed.connect(_begin)
 	U.rect(mf,84,638 if phone else 637,1112,1,Color("e4ead136"))
 	U.icon(mf,"audio",84,662 if phone else 657,U.MUTED)
 	U.label(mf,"建议佩戴耳机",119,656 if phone else 652,350,36,18 if phone else 15,U.MUTED)
-	U.label(mf,"序章    /    门诊楼",857,656 if phone else 650,339,36,18 if phone else 16,U.PAPER,HORIZONTAL_ALIGNMENT_RIGHT)
+	chapter_panel = _overlay(menu, "Chapters")
+	chapter_panel.visibility_changed.connect(_menu_focus)
+	var chapter_box := _dialog(chapter_panel, "章节选择", "单人夜班", 580, 448)
+	for idx in 2:
+		var entry := U.button(chapter_box, ["序章    /    门诊楼", "第一章    /    住院楼"][idx], 40, 116 + idx * 84, 500, 72, false, 23)
+		U.icon(entry, "book", 22, 24, U.TEAL)
+		U.icon(entry, "arrow", 454, 24)
+		entry.pressed.connect(_select_chapter.bind(idx))
+	chapter_note = U.label(chapter_box, "", 40, 286, 500, 48, 18, U.MUTED, HORIZONTAL_ALIGNMENT_CENTER)
+	U.button(chapter_box, "返回", 40, 352, 500, 60).pressed.connect(chapter_panel.hide)
 	settings_panel=_overlay(menu,"Settings")
 	settings_panel.visibility_changed.connect(_menu_focus)
 	if phone:
@@ -321,7 +321,16 @@ func _build_menu() -> void:
 	multiplayer_panel.visibility_changed.connect(_menu_focus)
 	_multiplayer_ui()
 	# 1.18 值班人员选择页（主菜单右侧入口）
-	char_button=U.button(mf,"值班人员 · 等待分配",862,556,318,66,false,19)
+	char_button = U.button(mf, "", 878, 514, 318, 98)
+	character_thumb = TextureRect.new()
+	character_thumb.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	character_thumb.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	character_thumb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	U.put(char_button, character_thumb, 8, 6, 86, 86)
+	U.rect(char_button, 100, 18, 1, 62, Color("aec3b251"))
+	U.label(char_button, "更换值班人员", 118, 13, 160, 27, 16, U.TEAL)
+	character_name = U.label(char_button, "", 118, 42, 164, 38, 20)
+	U.icon(char_button, "arrow", 280, 37)
 	char_button.name="Character"
 	char_button.pressed.connect(_open_characters)
 	character_panel=_overlay(menu,"Character")
@@ -644,6 +653,7 @@ func _enter_with_loading(chapter_index:=0, restore:Dictionary={})->void:
 	if "--no-loading" in OS.get_cmdline_user_args():
 		start_game(chapter_index,Callable(),restore)
 		loading_busy=false
+		_net_after_enter()
 		return
 	loading.begin()
 	loading.set_place("住院楼" if chapter_index == 1 else "门诊楼")
@@ -663,18 +673,23 @@ func _enter_with_loading(chapter_index:=0, restore:Dictionary={})->void:
 	print("[NightWard] ",Time.get_ticks_msec()," ms | hospital ready")
 	_net_after_enter()
 
-func _begin()->void:
-	if loading_busy or settings_panel.visible or multiplayer_panel.visible or (character_panel!=null and character_panel.visible) or (lobby_panel!=null and lobby_panel.visible) or start_button.disabled:return
-	# 单人入口不依赖网络初始化，也不关闭引擎的默认离线 peer。
-	if is_instance_valid(net) and net.is_inside_tree() and net.get("active"):
-		net.call("close")
-	_net_clear_remote()
-	_clear_save()
-	start_button.disabled=true
-	start_button.text="正在进入门诊楼…"
-	await _enter_with_loading(0)
-	start_button.text="开始夜班 · 门诊楼" if phone else "单人夜班"
-	start_button.disabled=false
+func _start_or_continue() -> void:
+	if chapter_panel.visible: return
+	if has_save: _continue_saved()
+	else: _begin_chapter(0)
+
+func _open_chapters() -> void:
+	pending_chapter = -1
+	chapter_note.text = "重新开始将覆盖单人存档" if has_save else "选择故事起点"
+	chapter_panel.show()
+
+func _select_chapter(idx: int) -> void:
+	if has_save and pending_chapter != idx:
+		pending_chapter = idx
+		chapter_note.text = "再次点击「%s」确认覆盖存档" % ["门诊楼", "住院楼"][idx]
+		return
+	chapter_panel.hide()
+	_begin_chapter(idx)
 
 func _begin_chapter(idx:int)->void:
 	# 从主菜单直接进入第一章（住院楼）；与序章共用加载页与世界接口。
@@ -723,8 +738,8 @@ func _dialog(parent:Control,title:String,tag:String,w:int,h:int)->Panel:
 func _menu_focus()->void:
 	# 遮罩下的菜单不接收键盘焦点。
 	if not menu.visible or multiplayer_panel==null:return
-	var blocked:=settings_panel.visible or multiplayer_panel.visible or (lobby_panel!=null and lobby_panel.visible) or (character_panel!=null and character_panel.visible)
-	for item in [start_button,menu_frame.get_node("Config"),menu_frame.get_node("Multi"),menu_frame.get_node("Character")]:
+	var blocked:=chapter_panel.visible or settings_panel.visible or multiplayer_panel.visible or (lobby_panel!=null and lobby_panel.visible) or (character_panel!=null and character_panel.visible)
+	for item in [start_button,menu_frame.get_node("Chapters"),menu_frame.get_node("Config"),menu_frame.get_node("Multi"),menu_frame.get_node("Character")]:
 		item.focus_mode=Control.FOCUS_NONE if blocked else Control.FOCUS_ALL
 
 func _open_settings() -> void:
@@ -752,7 +767,9 @@ func phone_mobile_controls_ready()->bool:
 func _refresh_char_button() -> void:
 	if char_button==null:return
 	var e:=CharacterRoster.current()
-	char_button.text="值班人员 · %s   ▸" % str(e.get("name","默认"))
+	character_name.text = str(e.name)
+	var thumb := CharacterRoster.thumb_path(e.id)
+	character_thumb.texture = load(thumb) if thumb != "" else null
 
 func _open_characters() -> void:
 	if settings_panel.visible or multiplayer_panel.visible or (lobby_panel!=null and lobby_panel.visible) or start_button.disabled:return
@@ -952,8 +969,12 @@ func _process(delta:float)->void:
 		pose_timer-=delta
 		if pose_timer<=0.0:
 			pose_timer=0.1
-			net.call("send_pose",player.global_position,player.yaw,player.pitch,player.flash_on,player.crouching)
+			net.call("send_pose",player.global_position,player.yaw,player.pitch,player.flash_on,player.crouching,player.char_id)
 	_tick_remote(delta)
+	if in_game and deferred_face != "" and not (doc_panel.visible or journal_panel.visible or pause_panel.visible or loading_busy):
+		var message := deferred_face
+		deferred_face = ""
+		_play_face(message)
 
 # 1.14：把玩家的手电电量/体力/紧张值同步到 HUD、屏幕暗角与心跳。
 func _tick_state_fx(_delta: float) -> void:
@@ -1022,29 +1043,41 @@ func _init_net()->void:
 		var j:=ua.find("--net-direct-join")
 		if j+1<ua.size():net.call("join_direct",ua[j+1])
 
-func _remote_avatar(id:int)->Node3D:
-	if remote_players.has(id):return remote_players[id]
-	var n:=Node3D.new()
-	n.name="Peer%d"%id
+func _remote_avatar(id: int, skin: String) -> Node3D:
+	if CharacterRoster.find(skin).is_empty(): skin = CharacterRoster.DEFAULT_ID
+	if remote_players.has(id):
+		var existing: Node3D = remote_players[id]
+		if existing.get_meta("skin") == skin: return existing
+		_remove_peer(id)
+	var n := Node3D.new()
+	n.name = "Peer%d" % id
+	n.set_meta("skin", skin)
 	world_root.add_child(n)
-	# 1.18：队友替身用本机选中的值班人员模型（带 Idle / Walk / Run 动作）；默认外观回退胶囊体。
-	var actor:=CharacterActor.new()
-	actor.name="Body"
-	var ok:=actor.setup(CharacterRoster.current_id())
-	if ok:
-		n.add_child(actor)
-		actor.set_motion(false)
-		remote_actors[id]=actor
+	var actor := CharacterActor.new()
+	n.add_child(actor)
+	if actor.setup(skin):
+		remote_actors[id] = actor
 	else:
-		actor.free()
-		var mat:=BNet.m("peer",Color(0.40,0.45,0.43),0.9)
-		BNet.cyl(n,0.21,1.04,Vector3(0,0.62,0),mat,10)
-		BNet.sph(n,0.18,Vector3(0,1.30,0),mat)
-	var lamp:=BNet.spot(n,Vector3(0,1.24,-0.10),Vector3(0,1.10,-6.0),Color(1.0,0.92,0.78),3.0,34.0,18.0)
-	lamp.name="Torch"
-	lamp.visible=false
-	remote_players[id]=n
+		actor.queue_free()
+		var mat := BNet.m("peer", Color("889693"))
+		BNet.cyl(n, 0.21, 1.04, Vector3(0, 0.62, 0), mat, 10)
+		BNet.sph(n, 0.18, Vector3(0, 1.30, 0), mat)
+	var lamp := SpotLight3D.new()
+	lamp.name = "Torch"
+	lamp.spot_range = 18.0
+	lamp.spot_angle = 34.0
+	lamp.light_color = Color(1.0, 0.92, 0.78)
+	lamp.light_energy = 3.0
+	lamp.position = Vector3(0.18, float(CharacterRoster.find(skin).h) * 0.73, -0.30)
+	n.add_child(lamp)
+	remote_players[id] = n
 	return n
+
+func _remove_peer(id: int) -> void:
+	if remote_players.has(id): remote_players[id].queue_free()
+	remote_players.erase(id)
+	remote_targets.erase(id)
+	remote_actors.erase(id)
 
 var pending_interactions:Array[Array]=[]
 func _net_interact(sender:int,p:Vector3,d:Vector3,e:float)->void:
@@ -1053,45 +1086,49 @@ func _net_interact(sender:int,p:Vector3,d:Vector3,e:float)->void:
 		if pending_interactions.size()<128:pending_interactions.append([sender,p,d,e])
 		return
 	if world==null:return
-	remote_event_sender=sender
-	remote_event_ms=Time.get_ticks_msec()
 	net_remote_event=(sender!=int(net.get("my_id")))
 	world.interact(p,d,e)
 	net_remote_event=false
 
-func _net_pose(sender:int,p:Vector3,yaw:float,pitch:float,flash:bool,crouch:bool,remove:bool)->void:
-	if sender==int(net.get("my_id")):return
+func _net_pose(sender: int, p: Vector3, yaw: float, pitch: float, flash: bool, crouch: bool, remove: bool, skin := "default") -> void:
+	if sender == int(net.get("my_id")): return
 	if remove:
-		if remote_players.has(sender):
-			remote_players[sender].queue_free()
-			remote_players.erase(sender)
-		remote_targets.erase(sender)
-		remote_actors.erase(sender)
+		_remove_peer(sender)
 		return
-	var n:=_remote_avatar(sender)
-	# 1.15：10Hz 位姿改成插值跟随；首次出现或瞬移（>8m）直接落位。
-	var spd:=0.0
-	if remote_targets.has(sender):
-		spd=n.global_position.distance_to(p)*10.0
-	if not remote_targets.has(sender) or n.global_position.distance_to(p) > 8.0:
-		n.global_position=p
-		n.rotation.y=yaw
-		spd=0.0
-	remote_targets[sender]={"p":p,"yaw":yaw,"spd":spd}
-	var t:=n.get_node_or_null("Torch") as SpotLight3D
-	if t!=null:t.visible=flash
+	if not in_game or not p.is_finite() or not is_finite(yaw) or not is_finite(pitch): return
+	var n := _remote_avatar(sender, skin)
+	var now := Time.get_ticks_msec()
+	var velocity := Vector3.ZERO
+	var last: Dictionary = remote_targets.get(sender, {})
+	if last.is_empty() or n.global_position.distance_to(p) > 8.0:
+		n.global_position = p
+		n.rotation.y = yaw
+		n.get_node("Torch").rotation.x = pitch
+	else:
+		# 用连续的网络采样计算步速，避免插值残差让静止的队友原地踏步。
+		var elapsed := clampf((now - int(last.ms)) * 0.001, 0.06, 0.4)
+		velocity = (p - last.p) / elapsed
+		velocity.y = 0.0
+	remote_targets[sender] = {"p":p, "yaw":yaw, "pitch":clampf(pitch, -1.25, 1.25),
+		"crouch":crouch, "velocity":velocity, "ms":now}
+	n.get_node("Torch").visible = flash
 
 func _tick_remote(delta: float) -> void:
-	for id in remote_players.keys():
+	for id in remote_targets:
 		var n: Node3D = remote_players[id]
-		if not is_instance_valid(n) or not remote_targets.has(id):continue
 		var t: Dictionary = remote_targets[id]
-		n.global_position = n.global_position.lerp(t["p"],clampf(delta * 12.0,0.0,1.0))
-		n.rotation.y = lerp_angle(n.rotation.y,float(t["yaw"]),clampf(delta * 14.0,0.0,1.0))
-		var actor:CharacterActor=remote_actors.get(id)
-		if actor!=null and is_instance_valid(actor):
-			var spd:float=float(t.get("spd",0.0))
-			actor.set_motion(spd>0.32,clampf(spd/4.6,0.0,1.0))
+		var weight := 1.0 - exp(-15.0 * delta)
+		n.global_position = n.global_position.lerp(t.p, weight)
+		n.rotation.y = lerp_angle(n.rotation.y, t.yaw, weight)
+		var lamp := n.get_node("Torch") as SpotLight3D
+		lamp.rotation.x = lerpf(lamp.rotation.x, t.pitch, weight)
+		var actor: CharacterActor = remote_actors.get(id)
+		if actor == null: continue
+		var v: Vector3 = t.velocity.rotated(Vector3.UP, -n.rotation.y)
+		if Time.get_ticks_msec() - int(t.ms) > 350: v = Vector3.ZERO
+		actor.set_motion(v.length() > 0.12, v.length() / PlayerController.SPRINT_SPEED)
+		actor.set_pose(lamp.rotation.x, t.crouch, Vector2(v.x, v.z), delta)
+		lamp.position.y = float(actor.entry.h) * 0.73 * actor.scale.y
 
 func _net_clear_remote() -> void:
 	for id in remote_players.keys():
@@ -1100,6 +1137,8 @@ func _net_clear_remote() -> void:
 	remote_players.clear()
 	remote_targets.clear()
 	remote_actors.clear()
+	pending_stations.clear()
+	pending_scares.clear()
 
 func _net_event(sender:int,kind:String,text:String)->void:
 	if kind=="start":
@@ -1112,7 +1151,24 @@ func _net_event(sender:int,kind:String,text:String)->void:
 		var me := str(int(net.get("my_id"))) if net!=null else ""
 		if text!="" and text!=me:
 			_show_subtitle("有队友离开了夜班")
-	elif kind=="scare" or kind=="subtitle":
+	elif kind == "station" and sender == 1 and text.is_valid_int():
+		var code := int(text)
+		if code < 0 or code >= 6: return
+		if loading_busy:
+			if not pending_stations.has(code): pending_stations.append(code)
+		elif in_game and code / 3 == chapter: _activate_station(code % 3)
+	elif kind == "haunt" or kind == "haunt_request":
+		if (kind == "haunt" and sender != 1) or (kind == "haunt_request" and not net.is_host): return
+		if text.length() > 512: return
+		var event = JSON.parse_string(text)
+		if event is Dictionary and _valid_scare(event):
+			if loading_busy:
+				if pending_scares.size() < 24: pending_scares.append(event)
+			elif in_game:
+				_accept_scare(event)
+	elif kind == "scare":
+		if in_game: _play_face(text)
+	elif kind=="subtitle":
 		if text!="":_show_subtitle(text)
 
 # 1.15：队友跟随房主切章（走同一套过场，不加“下一章”的双保险）。
@@ -1212,6 +1268,11 @@ func _net_after_enter() -> void:
 		_net_pending_state={}
 		if int(st.get("ch",-1))==chapter:
 			_net_apply_restore_state(st.get("data",{}))
+	for code in pending_stations:
+		if code / 3 == chapter: _activate_station(code % 3)
+	pending_stations.clear()
+	for event in pending_scares: _accept_scare(event)
+	pending_scares.clear()
 	if net==null or not bool(net.get("active")) or not bool(net.get("is_host")) or _net_pending_join.is_empty():
 		return
 	var snap:=_world_snapshot()
@@ -1349,6 +1410,12 @@ func start_game(mode: int, progress:=Callable(), restore:Dictionary={}) -> void:
 			player.input_enabled=false
 			await progress.call(96,"开启住院楼照明" if chapter == 1 else "开启门诊楼照明")
 	world.reset_game()
+	world.horror.share = _share_figure
+	world.horror.request_double = _request_double
+	world.calls.on_press = _press_station
+	played_scares.clear()
+	deferred_face = ""
+	last_face_ms = -10000
 	_narrate_queue.clear()
 	narrated_ids.clear()
 	journal_entries.clear()
@@ -1468,27 +1535,13 @@ func _clear_save()->void:
 		var dir:=DirAccess.open("user://")
 		if dir!=null:dir.remove("nightward_save.json")
 	has_save=false
-	if continue_button!=null:continue_button.visible=false
-	if restart_button!=null:restart_button.visible=false
 
-func _refresh_continue()->void:
-	if continue_button==null:return
-	var d:=_read_save()
-	has_save=not d.is_empty()
-	continue_button.visible=has_save
-	if restart_button!=null:restart_button.visible=has_save
-	if phone:
-		continue_button.hide()
-		start_button.text="开始夜班 · 门诊楼"
-		if has_save:
-			start_button.text="继续夜班 · "+("住院楼" if int(d.get("chapter",0))==1 else "门诊楼")
-		if restart_button!=null:
-			restart_button.position.x=84
-			restart_button.text="重开序章"
-		return
+func _refresh_continue() -> void:
+	var d := _read_save()
+	has_save = not d.is_empty()
+	start_button.text = "开始夜班"
 	if has_save:
-		var ch:=clampi(int(d.get("chapter",0)),0,1)
-		continue_button.text="继续夜班 · "+("第一章 住院楼" if ch==1 else "序章 门诊楼")
+		start_button.text = "继续夜班 · " + ("住院楼" if int(d.get("chapter", 0)) == 1 else "门诊楼")
 
 func _apply_restore(d:Dictionary)->void:
 	var wstate:Dictionary=d.get("world",{})
@@ -1591,15 +1644,101 @@ func _on_prompt(t: String) -> void:
 	prompt_bg.position=Vector2(roundf((1280-w-(72 if phone else 68))/2),row-8.0 if phone else row)
 	prompt_bg.show()
 
-func _on_scare(msg: String) -> void:
-	if not in_game:return
-	var remote_sender: bool = remote_event_sender>=0 and remote_event_sender!=int(net.get("my_id")) and Time.get_ticks_msec()-remote_event_ms<1600
-	if net_remote_event or remote_sender:
-		if msg!="":_show_subtitle(msg)
+# 调查动作已由 net_session 转发。房主决定有效步骤，避免同时按铃时进度分叉。
+func _press_station(index: int, flags: Dictionary) -> void:
+	var calls = world.calls
+	if not calls.can_press(index, flags):
+		if not net_remote_event:
+			audio.at("lock", calls.stations[index].pos, 0.6)
+			_show_subtitle("夜班记录已归档" if flags.has("night_call_2") else calls.next_step(flags))
 		return
-	if player != null:player.add_tension(0.30)
-	if net!=null and bool(net.get("active")) and msg!="":
-		net.call("send_event","scare",msg)
+	if net != null and net.active:
+		if not net.is_host: return
+		net.send_event("station", str(chapter * 3 + index))
+	_activate_station(index)
+
+func _activate_station(index: int) -> void:
+	var calls = world.calls
+	var station: Dictionary = calls.stations[index]
+	if world.flags.has(station.id): return
+	world.flags[station.id] = true
+	calls.refresh(world.flags)
+	audio.at("bell", station.pos, 0.9)
+	world.horror_flicker(station.pos, 2.2, true)
+	if index == 2:
+		var story: Array = calls.STORIES[chapter]
+		journal_entries.append({"title":story[0], "text":story[1]})
+		clue_label.text = "线索 %02d" % journal_entries.size()
+		_update_journal()
+		_show_subtitle("新档案 · " + story[0] + "    打开线索板查看")
+	else:
+		_show_subtitle(calls.next_step(world.flags), 5.0)
+	if net == null or not net.active or net.is_host:
+		var pos: Vector3 = station.node.position + station.node.basis.z * 3.0
+		pos.y = 0
+		world.horror.apparition(pos, station.node.rotation.y + PI, 8.0)
+	_save_now()
+
+# 所有客户端都能发现异常。房主按章节和触发点去重后广播，接收端只播放。
+func _request_double() -> void:
+	_request_scare("double", "", Vector3(13.5,0,0), PI/2, 8.0)
+
+func _share_figure(pos: Vector3, yaw: float, ttl: float) -> void:
+	_request_scare("figure", "", pos, yaw, ttl)
+
+func _on_scare(msg: String, pos: Variant = null) -> void:
+	if not in_game or player == null: return
+	if pos == null:
+		_request_scare("face", msg, Vector3.ZERO, 0, 0)
+	else:
+		var offset: Vector3 = player.global_position - pos
+		_request_scare("shock", msg, pos, atan2(offset.x, offset.z), 5.0)
+
+func _request_scare(kind: String, msg: String, pos: Vector3, yaw: float, ttl: float) -> void:
+	var event := {"ch":chapter, "kind":kind, "msg":msg, "x":pos.x, "z":pos.z, "yaw":yaw, "ttl":ttl}
+	if net != null and net.active and not net.is_host:
+		net.send_event("haunt_request", JSON.stringify(event))
+	else:
+		_accept_scare(event)
+
+func _valid_scare(event: Dictionary) -> bool:
+	if event.get("kind") not in ["figure","face","shock","double"] or not event.get("msg") is String: return false
+	for key in ["ch","x","z","yaw","ttl"]:
+		if typeof(event.get(key)) not in [TYPE_FLOAT, TYPE_INT] or not is_finite(event[key]): return false
+	return absf(event.x) <= 64 and absf(event.z) <= 64 and event.ttl >= 0 and event.ttl <= 15
+
+func _accept_scare(event: Dictionary) -> void:
+	if not in_game or world == null or int(event.ch) != chapter: return
+	var pos := Vector3(event.x, 0, event.z)
+	var key := str(event.kind) + (str(event.msg) if event.kind != "figure" else "%.2f/%.2f" % [pos.x,pos.z])
+	if played_scares.has(key) or played_scares.size() >= 64: return
+	if event.kind == "double":
+		if chapter != 1: return
+		if net == null or not net.active or net.is_host:
+			event.skin = player.char_id
+		elif not event.get("skin") is String or CharacterRoster.find(event.skin).is_empty(): return
+	played_scares[key] = true
+	if net != null and net.active and net.is_host:
+		net.send_event("haunt", JSON.stringify(event))
+	if event.kind == "double":
+		world.horror.corridor_double(event.skin)
+		world.horror_flicker(Vector3(7, 3, 0), 2.1, false)
+		_show_subtitle("交班本上说，这一层今晚没有人接班。", 4.0)
+		return
+	if event.kind == "figure":
+		world.horror.watcher(pos, event.yaw, clampf(event.ttl, 4.0, 12.0))
+		audio.at("sc_whoosh", pos + Vector3.UP, 0.55, 150)
+		world.horror_flicker(pos + Vector3.UP * 2.9, 1.7, false)
+		return
+	if event.kind == "shock":
+		world.show_scare(pos, event.yaw)
+	_play_face(event.msg)
+
+func _play_face(msg: String) -> void:
+	if doc_panel.visible or journal_panel.visible or pause_panel.visible or loading_busy:
+		deferred_face = msg
+		return
+	if player != null: player.add_tension(0.30)
 	# 1.20：贴脸时刻再叠一层 lostwave 冲击音（低频冲击 + 高频刮擦），比单独一声尖叫更有分量。
 	if audio != null and audio.has_method("scare_cue"):
 		audio.scare_cue("sc_stinger1" if randi() % 2 == 0 else "sc_stinger2", 0.72)
@@ -1632,8 +1771,8 @@ func _face_slam() -> void:
 	for i in 4:
 		tw.tween_callback(_face_jolt)
 		tw.tween_interval(0.052)
-	tw.tween_property(scare_face, "scale", Vector2(1.17, 1.17), 0.07)
-	tw.tween_property(scare_face, "modulate:a", 0.0, 0.055)
+	tw.tween_property(scare_face, "scale", Vector2(1.17, 1.17), 0.52)
+	tw.tween_property(scare_face, "modulate:a", 0.0, 0.24)
 	tw.parallel().tween_property(scare_shade, "color:a", 0.0, 0.12)
 	tw.tween_callback(_face_hide)
 
@@ -1788,6 +1927,8 @@ func _unhandled_input(event:InputEvent)->void:
 	if loading_busy or _transitioning:return
 	if event.is_action_pressed("ui_cancel"):
 		if not in_game:
+			chapter_panel.hide()
+			if character_panel.visible: character_page._close()
 			settings_panel.hide()
 			multiplayer_panel.hide()
 		elif doc_panel.visible:_close_doc()
@@ -1798,7 +1939,7 @@ func _unhandled_input(event:InputEvent)->void:
 	elif event is InputEventKey and event.pressed and not event.echo:
 		if not in_game:
 			if not multiplayer_panel.visible and not settings_panel.visible and event.keycode in [KEY_ENTER,KEY_KP_ENTER]:
-				_begin()
+				_start_or_continue()
 			return
 		if pause_panel.visible:return
 		if event.keycode==KEY_E and doc_panel.visible:_close_doc()

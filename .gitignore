@@ -33,6 +33,8 @@
 !/tools/net/relay/package.json
 !/tools/net/relay/selftest.js
 !/tools/env_pass/clear_test.gd
+!/tools/env_pass/coop_test.gd
+!/tools/env_pass/night_calls_test.gd
 /tools/droid/*
 !/tools/droid/stage.py
 !/tools/droid/android_game/
