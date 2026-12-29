@@ -14,7 +14,7 @@
 | 路径 | 说明 |
 |---|---|
 | `GodotProject/` | 主工程：`project.godot`、脚本（`scripts/`）、场景（`scenes/`）与运行资源（`assets/`） |
-| `Android/待上传/1.18/NightWard-1.18.apk` | 最新内测包（versionCode 21，88.1MB）：主菜单「值班人员」26 位人物可选（写实/动漫/恐怖/方块/低模，CC0/MIT）、第一/第三人称（V）与手电持握/步态优化 |
+| `Android/待上传/1.19/NightWard-1.19.apk` | 最新内测包（versionCode 22，83.5MB）：主菜单「值班人员」26 位人物可选（写实/动漫/恐怖/方块/低模，CC0/MIT）、固定第一人称（移除第三人称）、手电持握与步态优化 |
 | `设计文档/` | 游戏设计文档、优化清单、联机方案、安装页文案 |
 | `tools/droid/` | 出包脚本 `stage.py`、`share_export/build_release.py`、手机工程入口场景与脚本 |
 | `tools/net/relay/` | 异地联机中转服务 `server.js`（零依赖 Node，WebSocket 房间 + 健康检查）与协议自测 `selftest.js` |
@@ -26,7 +26,7 @@
 2. 用 Godot 打开 `GodotProject/project.godot`，首次会导入资源，然后 F5 运行。
 3. 电脑端：WASD 移动、鼠标转视角、Shift 奔跑、Ctrl 蹲、E 调查、F 手电、Tab 门诊档案。
 4. 手机端：左半屏摇杆移动（推到底奔跑）、右半屏滑动转视角、右下按钮调查/手电；右上有蹲/跳。
-5. 人物与视角（1.18 起）：主菜单右下「值班人员」→ 转台预览 + 分类卡片选择外观（6 类 26 位），确认即写入 `user://character.cfg`；游戏中按 **V** 或暂停面板「第三人称视角」切越肩视角（手机同）。外观只改外观：第一人称仍用持手电的手，带头骨的模型低头可见身体，联机队友会看到你选的人物。
+5. 人物（1.18 起，1.19 固定第一人称）：主菜单右下「值班人员」→ 转台预览 + 分类卡片选择外观（6 类 26 位），确认即写入 `user://character.cfg`。游戏固定第一人称（无第三人称）：第一人称始终是持手电的手，带头骨的模型低头可见自己的身体，联机时队友会看到你选的人物。
 
 ## 注意：大贴图未入库
 
@@ -51,6 +51,7 @@
 - 1.14 安装链接：https://www.pgyer.com/cc737fa05f1207c60b100be84ef3f99c
 - 1.17 内测包：`Android/待上传/1.17/NightWard-1.17.apk`（蒲公英待上传）
 - 1.18 内测包：`Android/待上传/1.18/NightWard-1.18.apk`（蒲公英待上传）
+- 1.19 内测包：`Android/待上传/1.19/NightWard-1.19.apk`（蒲公英待上传）
 - 自建中转：阿里云轻量 47.95.230.23，`/opt/nightward-relay` + systemd `nightward-relay.service`（PORT=8790），防火墙放行 TCP 8790；部署步骤见 `设计文档/联机方案-WebRTC-P2P打洞.md` §15
 - 1.13 安装链接：https://www.pgyer.com/2650fbfe0005276c41bbcda5c3c4ebc8
 

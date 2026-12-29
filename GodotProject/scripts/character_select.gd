@@ -108,7 +108,7 @@ func build(parent: Control) -> void:
 	_grid_holder.resized.connect(func(): grid.size = Vector2(_grid_holder.size.x, grid.size.y))
 
 	# ---------- 底部 ----------
-	U.label(_panel, "人物仅改变外观：单机可切第三人称（V）查看，联机时队友会看到你的选择。", 482, 600, 712, 24, 14, U.MUTED)
+	U.label(_panel, "人物改变外观：第一人称低头可见身体，联机时队友会看到你的选择。", 482, 600, 712, 24, 14, U.MUTED)
 	btn_back = U.button(_panel, "返回", 828, 626, 168, 52, false, 19)
 	btn_back.pressed.connect(func(): _close())
 	btn_ok = U.button(_panel, "设为值班人员", 1010, 626, 178, 52, true, 19)

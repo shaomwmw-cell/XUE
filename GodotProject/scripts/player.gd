@@ -60,13 +60,10 @@ var legs: Node3D
 var spill: OmniLight3D
 var leg_l: Node3D
 var leg_r: Node3D
-# 1.18：人物外观（花名册）/ 第三人称 / 第一人称手电姿态与步态。
-signal view_mode_changed(third: bool)
+# 1.18：人物外观（花名册）/ 第一人称手电姿态与步态。1.19 起固定第一人称，不提供第三人称视角。
 var proc_body: Node3D
 var self_actor: CharacterActor = null
 var char_id := "default"
-var third_person := false
-var tp_dist := 0.0
 var eye_h := EYE_Y
 var step_dip := 0.0
 var _last_step := 0
@@ -252,11 +249,10 @@ func setup(w: Node3D, a: AudioGen) -> void:
 	world = w
 	audio = a
 	set_character(CharacterRoster.current_id())
-	third_person = CharacterRoster.third_person()
 	_apply_view_mode(false)
 
-## 切换外观：专属模型始终保留（第三人称/联机展示）；带头骨的模型第一人称低头可见身体，
-## 无头骨（静态网格）的第一人称仍用原生白大褂+裤腿，避免露出无法隐藏的头部。
+## 切换外观：只有带头骨（可隐藏头部）的模型才能在第一人称低头时显示自己的身体；
+## 无头骨（静态网格）的模型第一人称仍用原生白大褂+裤腿，避免露出无法隐藏的头部。
 func set_character(id: String) -> void:
 	char_id = id
 	if self_actor != null and is_instance_valid(self_actor):
@@ -267,34 +263,24 @@ func set_character(id: String) -> void:
 		var a := CharacterActor.new()
 		a.name = "SelfBody"
 		legs.add_child(a)
-		if a.setup(id, {"fp": true}):
+		if a.setup(id, {"fp": true}) and a.has_head_bone():
 			self_actor = a
 			a.set_motion(false)
 		else:
 			a.queue_free()
 	_apply_view_mode(false)
 
-func set_third_person(on: bool) -> void:
-	if third_person == on:
-		return
-	third_person = on
-	_apply_view_mode(true)
-	view_mode_changed.emit(on)
-
-func toggle_third_person() -> void:
-	set_third_person(not third_person)
-
 func _has_fp_body() -> bool:
 	return self_actor != null and is_instance_valid(self_actor) and self_actor.has_head_bone()
 
-func _apply_view_mode(_immediate: bool) -> void:
+## 固定第一人称：隐藏自己的头部、身体不投阴影（避免糊住地面）。
+func _apply_view_mode(_immediate: bool = false) -> void:
 	if self_actor != null and is_instance_valid(self_actor):
-		# 联机/第三人称下身体有影子；第一人称看自己身体不要投影，避免糊住地面。
-		self_actor.set_head_hidden(not third_person)
-		self_actor.set_shadows(third_person)
-		self_actor.visible = third_person or self_actor.has_head_bone()
+		self_actor.set_head_hidden(true)
+		self_actor.set_shadows(false)
+		self_actor.visible = true
 	if proc_body != null:
-		proc_body.visible = not third_person and not _has_fp_body()
+		proc_body.visible = not _has_fp_body()
 
 func spawn(pos: Vector3, look_yaw: float) -> void:
 	global_position = Vector3(pos.x, 0, pos.z)
@@ -373,10 +359,6 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventKey and event.keycode == KEY_TAB and not event.echo:
 		if event.pressed: release_mouse()
 		else: mouse_capture()
-		get_viewport().set_input_as_handled()
-		return
-	if event is InputEventKey and event.keycode == KEY_V and not event.echo and event.pressed:
-		toggle_third_person()
 		get_viewport().set_input_as_handled()
 		return
 	# 鼠标移动直接转视角（捕获模式下）
@@ -556,34 +538,10 @@ func _physics_process(delta: float) -> void:
 	eye_h = lerpf(eye_h, CROUCH_Y if crouching else EYE_Y, 1.0 - exp(-11.0 * delta))
 	# 1.14：紧张值高了镜头会轻微发虚/晃动，像夜班熬到心慌。
 	var sway := tension * tension
-	# 1.18：奔跑时视野轻微拉伸；第三人称切到越肩机位。
+	# 1.18：奔跑时视野轻微拉伸。1.19：固定第一人称机位（不再有第三人称视角）。
 	camera.fov = lerpf(camera.fov, VS.fov + 3.4 * sprint_blend, 1.0 - exp(-6.0 * delta))
-	if third_person:
-		var tp_pitch := clampf(pitch, -1.05, 0.72)
-		var back := Vector3(sin(yaw), 0.0, cos(yaw)) * cos(tp_pitch) + Vector3.UP * (-sin(tp_pitch))
-		var side := Vector3(cos(yaw), 0.0, -sin(yaw)) * 0.36
-		# 越肩机位：枢轴抬到人物头顶附近，避免高个子/矮个子时脑袋堵住准星。
-		var tp_h := 1.72
-		if self_actor != null and is_instance_valid(self_actor) and not self_actor.entry.is_empty():
-			tp_h = float(self_actor.entry.get("h", 1.72))
-		var pivot := Vector3(0, maxf(eye_h + 0.02, tp_h * 0.94 + 0.10), 0)
-		var dist := 0.6
-		for k in range(13, 2, -1):
-			var d := float(k) * 0.2
-			var probe := global_position + pivot + back * d + side
-			if not world.is_blocked(probe.x, probe.z, probe.y) and probe.y > 0.25:
-				dist = d
-				break
-		camera.position = pivot + back * dist + side
-		camera.rotation = Vector3(pitch, yaw, view_roll * 0.35)
-		tp_dist = dist
-		# 贴墙被挤到脸前时隐藏身体，避免整块后脑糊住镜头。
-		if self_actor != null and is_instance_valid(self_actor):
-			self_actor.visible = dist > 0.82
-	else:
-		tp_dist = 0.0
-		camera.position = Vector3(bob_x + sin(now * 1.7) * 0.012 * sway, eye_h + breathe + bob_y + sin(now * 2.3) * 0.006 * sway, 0)
-		camera.rotation = Vector3(pitch + sin(now * 2.1) * 0.006 * sway, yaw, view_roll + sin(now * 1.3) * 0.011 * sway)
+	camera.position = Vector3(bob_x + sin(now * 1.7) * 0.012 * sway, eye_h + breathe + bob_y + sin(now * 2.3) * 0.006 * sway, 0)
+	camera.rotation = Vector3(pitch + sin(now * 2.1) * 0.006 * sway, yaw, view_roll + sin(now * 1.3) * 0.011 * sway)
 
 	# 手臂与腿摆动：手电随视角俯仰下压（带一点延迟），行走时与镜头反相轻摆。
 	var sw := clampf(sin(bob_phase) * bob_amp * 2.9, -0.075, 0.075)
@@ -617,7 +575,7 @@ func _physics_process(delta: float) -> void:
 		proc_body.scale.y = 0.72 if crouching else 1.0
 		leg_l.position.z = sw
 		leg_r.position.z = -sw
-	legs.visible = third_person or pitch > (-1.02 if _has_fp_body() else -0.52)
+	legs.visible = pitch > (-1.02 if _has_fp_body() else -0.52)
 
 	var look := -camera.global_transform.basis.z
 	if flash_on:

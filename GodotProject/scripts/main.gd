@@ -228,11 +228,10 @@ var vs_fps:OptionButton
 var vs_shadow:OptionButton
 var vs_fx:OptionButton
 var start_button:Button
-# 1.18：人物选择（花名册）与第三人称
+# 1.18：人物选择（花名册）
 var character_panel:Control
 var character_page:CharacterSelectPage
 var char_button:Button
-var pause_view:Button
 var remote_actors:Dictionary = {}
 
 func _build_menu() -> void:
@@ -769,24 +768,6 @@ func _on_character_closed() -> void:
 	_refresh_char_button()
 	if character_panel!=null:character_panel.hide()
 
-func _on_view_mode(on:bool) -> void:
-	if hands_rect!=null and is_instance_valid(hands_rect):
-		hands_rect.visible=not on
-	_refresh_view_btn()
-
-func _refresh_view_btn() -> void:
-	if pause_view==null or not is_instance_valid(pause_view):return
-	var on:bool = player!=null and player.third_person
-	if phone:
-		pause_view.text="第三人称视角      " + ("✓ 开" if on else "关")
-	else:
-		pause_view.text="第三人称视角    V      " + ("✓ 开" if on else "关")
-
-func _toggle_view_mode() -> void:
-	if player==null:return
-	player.toggle_third_person()
-	_refresh_view_btn()
-
 func _open_multiplayer() -> void:
 	if not is_instance_valid(net) or not net.is_node_ready():return
 	if not settings_panel.visible and not (character_panel!=null and character_panel.visible) and not (lobby_panel!=null and lobby_panel.visible) and not start_button.disabled:
@@ -879,26 +860,22 @@ func _build_hud() -> void:
 	U.label(jp,"按收集时间倒序排列",48,508,420,50,20 if phone else 16,Color("695f4e"))
 	U.button(jp,"返回医院" if phone else "返回医院    J / Esc",585,506,248,60 if phone else 50,true,23 if phone else 19).pressed.connect(_close_journal)
 	pause_panel=_overlay(ui_full,"Pause")
-	var pb:=_dialog(pause_panel,"夜班暂停","",478,472 if phone else 420)
+	var pb:=_dialog(pause_panel,"夜班暂停","",478,390 if phone else 354)
 	watch.paused_clock=pb.get_node("Caption")
 	if phone:
-		U.button(pb,"继续游戏",40,100,398,60,true,25).pressed.connect(_resume)
-		U.button(pb,"返回主菜单",40,172,398,58,false,23).pressed.connect(back_to_menu)
-		pause_help=U.button(pb,"操作说明",40,242,398,54,false,22)
+		U.button(pb,"继续游戏",40,110,398,64,true,25).pressed.connect(_resume)
+		U.button(pb,"返回主菜单",40,190,398,60,false,23).pressed.connect(back_to_menu)
+		pause_help=U.button(pb,"操作说明",40,258,398,54,false,22)
 		pause_help.pressed.connect(func():
 			pause_panel.hide()
 			_resume()
 			if deck!=null and deck.has_method("show_onboarding"):deck.show_onboarding()
 		)
-		pause_view=U.button(pb,"第三人称视角      关",40,308,398,54,false,22)
-		pause_view.pressed.connect(_toggle_view_mode)
-		U.label(pb,"进度已自动保存，可随时回主菜单继续夜班。",40,388,398,40,18,U.MUTED,HORIZONTAL_ALIGNMENT_CENTER)
+		U.label(pb,"进度已自动保存，可随时回主菜单继续夜班。",40,318,398,44,18,U.MUTED,HORIZONTAL_ALIGNMENT_CENTER)
 	else:
-		U.button(pb,"继续游戏    Esc",40,106,398,52,true,19).pressed.connect(_resume)
-		U.button(pb,"返回主菜单",40,170,398,48).pressed.connect(back_to_menu)
-		pause_view=U.button(pb,"第三人称视角    V      关",40,230,398,46,false,18)
-		pause_view.pressed.connect(_toggle_view_mode)
-		U.label(pb,"进度已自动保存，可随时回主菜单继续夜班。",40,296,398,44,15,U.MUTED,HORIZONTAL_ALIGNMENT_CENTER)
+		U.button(pb,"继续游戏    Esc",40,121,398,54,true,19).pressed.connect(_resume)
+		U.button(pb,"返回主菜单",40,191,398,51).pressed.connect(back_to_menu)
+		U.label(pb,"进度已自动保存，可随时回主菜单继续夜班。",40,261,398,45,16,U.MUTED,HORIZONTAL_ALIGNMENT_CENTER)
 	# 贴脸突脸层：盖在所有 HUD 与档案面板之上，平时完全不绘制。
 	scare_shade=U.rect(ui_full,0,0,vp.x,vp.y,Color(0,0,0,0))
 	scare_shade.name="ScareShade"
@@ -933,7 +910,6 @@ func _pause()->void:
 	audio.stop_voice()
 	audio.set_heartbeat(0.0)
 	pause_panel.show()
-	_refresh_view_btn()
 	prompt_bg.hide();focus_ring.hide()
 	if phone:deck.release_all()
 	player.input_enabled=false
@@ -1368,9 +1344,7 @@ func start_game(mode: int, progress:=Callable(), restore:Dictionary={}) -> void:
 		hud.get_node("UI").move_child(hands,0)
 		_full(hands)
 		hands_rect = hands
-		hands_rect.visible = not player.third_person
 		player.flash_changed.connect(_flash_state)
-		player.view_mode_changed.connect(_on_view_mode)
 		if progress.is_valid():
 			player.input_enabled=false
 			await progress.call(96,"开启住院楼照明" if chapter == 1 else "开启门诊楼照明")

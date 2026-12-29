@@ -1,6 +1,6 @@
 extends Node3D
 class_name CharacterActor
-## 人物模型驱动器：第三人称 / 联机替身 / 第一人称低头身体 共用。
+## 人物模型驱动器：第一人称低头身体 / 联机替身 共用（1.19 起固定第一人称，无第三人称）。
 ## 有动画片段（KayKit / Vuena）→ 播放 Idle / Walk / Run；只有骨骼 → 程序化摆腿摆臂；静态网格 → 整体起伏。
 
 var char_id := ""

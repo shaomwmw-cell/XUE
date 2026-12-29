@@ -58,7 +58,6 @@ const ENTRIES := [
 
 static var _loaded := false
 static var _cur := DEFAULT_ID
-static var _tp := false
 static var _mat_cache := {}
 
 static func entries() -> Array:
@@ -89,12 +88,10 @@ static func _ensure() -> void:
 	if cfg.load(CFG_PATH) == OK:
 		var id := str(cfg.get_value("character", "id", DEFAULT_ID))
 		_cur = id if not find(id).is_empty() else DEFAULT_ID
-		_tp = bool(cfg.get_value("character", "third_person", false))
 
 static func _save() -> void:
 	var cfg := ConfigFile.new()
 	cfg.set_value("character", "id", _cur)
-	cfg.set_value("character", "third_person", _tp)
 	cfg.save(CFG_PATH)
 
 static func current_id() -> String:
@@ -111,15 +108,6 @@ static func set_current(id: String) -> bool:
 
 static func current() -> Dictionary:
 	return find(current_id())
-
-static func third_person() -> bool:
-	_ensure()
-	return _tp
-
-static func set_third_person(on: bool) -> void:
-	_ensure()
-	_tp = on
-	_save()
 
 # ---------------- helpers ----------------
 
