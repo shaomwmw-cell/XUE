@@ -116,6 +116,8 @@ func pose(d:Dictionary,t:float)->void:
 		light.emission=c
 		light.albedo_color=c
 
+var on_opened:Callable=Callable()
+
 func tick(dt:float)->void:
 	for d in gates:
 		if not d.opening:continue
@@ -124,6 +126,8 @@ func tick(dt:float)->void:
 		if d.elapsed>=OPEN_SECONDS:
 			d.opening=false
 			d.open=true
+			# 1.15：门完全开启时回报章节（触发该门的旁白/异常等后续进度事件）。
+			if on_opened.is_valid():on_opened.call(str(d.get("id","")))
 
 func reset()->void:
 	for d in gates:

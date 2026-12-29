@@ -17,6 +17,19 @@ var my_id: int = 1
 var server_version: int = -1
 var mode: String = "room"          # room = 8787 房间号; direct = 纯局域网直连
 var direct_addr: String = ""
+# 1.15 联机可玩版：房主大厅选定章节、局域网 UDP 发现、新房主与状态同步回调。
+var selected_chapter: int = 0
+var on_peer_join: Callable = Callable()
+var on_state: Callable = Callable()
+var on_cmd: Callable = Callable()
+var on_host_left: Callable = Callable()
+var on_scan: Callable = Callable()
+const LAN_PORT := 9001
+var _lan: PacketPeerUDP = null
+var _lan_clock: float = 0.0
+var _scan: PacketPeerUDP = null
+var _scan_left: float = 0.0
+var _scan_rooms: Dictionary = {}
 
 var on_interact: Callable = Callable()
 var on_pose: Callable = Callable()
@@ -56,6 +69,8 @@ func _ready() -> void:
 		mp.connected_to_server.connect(_peer_server)
 	if not mp.connection_failed.is_connected(_peer_fail):
 		mp.connection_failed.connect(_peer_fail)
+	if not mp.server_disconnected.is_connected(_server_gone):
+		mp.server_disconnected.connect(_server_gone)
 
 
 func _service_url() -> String:
@@ -96,6 +111,15 @@ func _peer_in(id: int) -> void:
 	_members()
 	if is_host:
 		_msg("队友加入（%d/4）" % (get_multiplayer().get_peers().size() + 1))
+		if on_peer_join.is_valid(): on_peer_join.call(int(id))
+
+
+func _server_gone() -> void:
+	# 房主断开：清掉本端会话并让主程序退回菜单。
+	_msg("房主已离开，联机结束")
+	var cb := on_host_left
+	close()
+	if cb.is_valid(): cb.call()
 
 
 func _peer_out(id: int) -> void:
@@ -151,7 +175,8 @@ func host_direct() -> void:
 	room_code = ""
 	direct_addr = local_ip()
 	server_version = -1
-	_msg("直连房间已开 · 让队友输入 " + direct_addr + "（本机 v%d）" % _local_version())
+	_start_lan()
+	_msg("直连房间已开 · 同一 WiFi 的队友可在「附近房间」里看到，或输入 " + direct_addr)
 	_members()
 
 
@@ -238,6 +263,8 @@ func join_room(code: String) -> void:
 
 
 func close() -> void:
+	_stop_lan()
+	_stop_scan()
 	var was_active := active
 	if active and is_host and mode == "room" and room_code != "":
 		_http_get(_url + "/room/close?code=" + room_code)
@@ -254,11 +281,82 @@ func close() -> void:
 
 
 func _process(dt: float) -> void:
+	if _lan != null:
+		_lan_clock -= dt
+		if _lan_clock <= 0.0:
+			_lan_clock = 1.0
+			_broadcast_lan()
+	_tick_scan(dt)
 	if not active or not is_host or mode != "room" or room_code == "": return
 	_keep -= dt
 	if _keep <= 0.0:
 		_keep = KEEP_SEC
 		_http_get(_url + "/room/keep?code=" + room_code)
+
+
+# ---- 1.15 局域网发现：房主每秒广播一条房间信息，客端「刷新附近房间」监听约 2.4 秒 ----
+func _start_lan() -> void:
+	_stop_lan()
+	_lan = PacketPeerUDP.new()
+	if _lan.bind(0) != OK:
+		_lan = null
+		return
+	_lan.set_broadcast_enabled(true)
+	_lan_clock = 0.0
+
+
+func _stop_lan() -> void:
+	if _lan != null:
+		_lan.close()
+		_lan = null
+
+
+func _broadcast_lan() -> void:
+	if _lan == null or not is_host: return
+	var pkt := JSON.stringify({
+		"nw": 1, "addr": direct_addr, "port": GAME_PORT,
+		"ch": selected_chapter, "n": 1 + get_multiplayer().get_peers().size(),
+		"v": _local_version()
+	}).to_utf8_buffer()
+	for target in ["255.255.255.255", "127.0.0.1"]:
+		_lan.set_dest_address(target, LAN_PORT)
+		_lan.put_packet(pkt)
+
+
+func scan_lan(seconds: float = 2.4) -> void:
+	_stop_scan()
+	_scan = PacketPeerUDP.new()
+	if _scan.bind(LAN_PORT) != OK:
+		_scan = null
+		_msg("搜索失败：端口被占用，请直接输入房主 IP")
+		if on_scan.is_valid(): on_scan.call([])
+		return
+	_scan_rooms.clear()
+	_scan_left = seconds
+	_msg("正在搜索同一 WiFi 下的房间…")
+
+
+func _stop_scan() -> void:
+	if _scan != null:
+		_scan.close()
+		_scan = null
+	_scan_left = 0.0
+
+
+func _tick_scan(dt: float) -> void:
+	if _scan == null: return
+	while _scan.get_available_packet_count() > 0:
+		var txt := _scan.get_packet().get_string_from_utf8()
+		var j = JSON.parse_string(txt)
+		if j is Dictionary and int(j.get("nw", 0)) == 1:
+			var a := str(j.get("addr", ""))
+			if a != "": _scan_rooms[a] = j
+	_scan_left -= dt
+	if _scan_left <= 0.0:
+		var rooms: Array = _scan_rooms.values()
+		rooms.sort_custom(func(a, b): return str(a.get("addr", "")) < str(b.get("addr", "")))
+		_stop_scan()
+		if on_scan.is_valid(): on_scan.call(rooms)
 
 
 # ---- 离散交互事件：确定性世界 + 事件广播 ----
@@ -316,11 +414,33 @@ func net_event(sender: int, kind: String, text: String) -> void:
 
 func start_game() -> void:
 	if active and is_host:
-		rpc("net_start")
+		rpc("net_start", selected_chapter)
 	else:
 		_msg("只有房主可以开始夜班")
 
 
 @rpc("authority", "call_local", "reliable")
-func net_start() -> void:
-	if on_event.is_valid(): on_event.call(1, "start", "")
+func net_start(ch: int = 0) -> void:
+	if on_event.is_valid(): on_event.call(1, "start", str(ch))
+
+
+# 1.15：房主 → 全体指令（大厅换章节等）；call_remote 避免房主本地重复执行。
+func send_cmd(cmd: String, arg: String) -> void:
+	if not (active and is_host): return
+	rpc("net_cmd", cmd, arg)
+
+
+@rpc("authority", "call_remote", "reliable")
+func net_cmd(cmd: String, arg: String) -> void:
+	if on_cmd.is_valid(): on_cmd.call(cmd, arg)
+
+
+# 1.15：中途加入 / 对齐进度——房主把当前章节与快照发给指定队友。
+func send_state_to(peer_id: int, ch: int, data: Dictionary) -> void:
+	if not (active and is_host): return
+	rpc_id(peer_id, "net_state", ch, data)
+
+
+@rpc("authority", "call_remote", "reliable")
+func net_state(ch: int, data: Dictionary) -> void:
+	if on_state.is_valid(): on_state.call(ch, data)

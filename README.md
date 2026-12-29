@@ -36,10 +36,16 @@
 `GodotProject/assets/pbr/<同名目录>/`，保持文件名里的 `_Color/_NormalGL/_Roughness/_AmbientOcclusion/_AO`
 后缀即可（`scripts/pbr.gd` 按文件名前缀加载）。
 
+## 联机（1.15 起）
+
+- 同一 WiFi / 热点：菜单「多人联机 · 直连」→ 房主点「创建直连房间」→ 队友点「刷新附近房间」点列表加入（或输入房主 IP）→ 大厅选章节 → 房主「统一开始夜班」。支持 2~4 人。
+- 异地：房主用 cpolar（`cpolar tcp 9000`）/ 路由器端口映射把 TCP 9000 暴露，队友在「直连加入」填 `公网地址:端口`；或两台设备装 Tailscale / ZeroTier 组虚拟局域网后当同一 WiFi 用。
+- 联机同步：位姿 10Hz（插值）、交互广播重放、中途加入全量快照、跨章跟随过场、惊吓/字幕广播；联机不写单人存档、暂停不冻结世界。
+
 ## 最新内测包
 
 - 蒲公英安装页：https://www.pgyer.com/ybblfxb-android
-- 1.14 安装链接：https://www.pgyer.com/cc737fa05f1207c60b100be84ef3f99c
+- 1.14 安装链接：https://www.pgyer.com/cc737fa05f1207c60b100be84ef3f99c（1.15 待上传蒲公英）
 - 1.13 安装链接：https://www.pgyer.com/2650fbfe0005276c41bbcda5c3c4ebc8
 
 ## 许可

@@ -239,10 +239,10 @@ pc2.create_answer()
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
-| M1 | 同一 WiFi/热点 ENet 房主直连（`host_direct/join_direct`）跑通并接入游戏 | 已有代码基础，需联调验收 |
+| M1 | 同一 WiFi/热点 ENet 房主直连（`host_direct/join_direct`）跑通并接入游戏 | ✅ 1.15（含 UDP 附近房间发现、大厅选章、联机边界） |
 | M2 | WebRTC 最小 Demo：两台电脑/手机出邀请码+应答码，打通 DataChannel | **受阻（12-28 实测：引擎与安卓模板均未编入 WebRTC 原生实现，见 §12）** |
-| M3 | 接入游戏同步（pose/interact/event/state），4 人房验收 | 待做 |
-| M4 | 免费公共信令（房间号加入）或二维码扫码体验优化 | 待做 |
+| M3 | 接入游戏同步（pose/interact/event/state），4 人房验收 | ✅ 1.15（2 人 + 中途加入 e2e 全过；4 人房未实测） |
+| M4 | 免费公共信令（房间号加入）或二维码扫码体验优化 | 部分：局域网 UDP 自动发现已完成（1.15）；公共信令/二维码未做 |
 | M5 | TURN 兜底 + 断线重连 + 移动端真机测试 | 待做 |
 | M6 | 多结局的多人投票/抉择同步 | 待做（依赖终章） |
 
@@ -275,6 +275,42 @@ pc2.create_answer()
 3. 关闭该方向，保留现有 ENet 热点 / 局域网直连（`net_session.gd`），异地联机不投入。
 
 **与现有 ENet 实现的关系**：`net_session.gd`（ENet 直连、6 位房间号）与本探针解耦，未受任何改动影响；回归 `net_logic_test` 仍为 `NET_LOGIC PASS FAILURES=0`。
+
+---
+
+---
+
+## 13. 1.15 联机可玩版落地记录（2026-12-29）
+
+WebRTC 按 §12 结论暂缓（换引擎/GDExtension 是另一个量级的改动），先把现有 ENet 直连做成「同一 WiFi / 热点下能一起玩通」的完整版，异地留给端口映射 / 虚拟局域网（不改代码即可用）。
+
+### 13.1 这一版做了什么
+
+- **附近房间自动发现（`net_session.gd`）**：房主「创建直连房间」后每秒 UDP 广播 `{"nw":1,addr,port,ch,n,v}` 到 `255.255.255.255:9001`（同时发 `127.0.0.1` 便于同机自测）。客端点「刷新附近房间」绑定 9001 监听约 2.4 秒，列表显示「加入 IP · N 人 · 章节」，点一下即 `join_direct`。免去手机手打 IP；手输 `IP` / `IP:端口` 与 6 位房间号（8787 服务）入口保留。
+- **大厅选章节**：房主在「夜班值班室」点「开始章节（点击切换）」在 序章·门诊楼 / 第一章·住院楼 间切换，`net.selected_chapter` 随 `net_start(ch)` 一起下发，全员同章开局。
+- **中途加入 / 状态对齐**：房主在游戏中收到新连接 → `_peer_in` 调 `on_peer_join` → `_net_peer_join` 把 `_world_snapshot()`（版本、章节、位置、线索板、`export_state`：flags/collected/journal/doors/taken/lights/med_step/药屉/fx_done/查房异常、时钟）用 `rpc_id net_state` 发给新人（去掉 pos/yaw/pitch 让其落出生点）。新人收到 `_net_state` → 已在同章则 `import_state` 原地对齐；否则直接走 `_enter_with_loading(ch, data)` 加载页落到房主所在章节。房主正在加载页时先记入 `_net_pending_join`，加载完 `_net_after_enter` 补发；新人正在加载页时先进 `_net_pending_state` 缓冲。
+- **跨章同步**：序章开后廊铁门由房主裁决 —— `_on_clear` 开头 `if 联机 and 不是房主: return`（防止队友本地重放交互时各自切章）；房主切章前 `send_event("chapter","1")`，队友 `_net_follow_chapter` 走同样的 1.0s+1.4s 过场过加载页进住院楼、线索板与时钟照旧带入；第一章通关广播 `chapter`→"done"，队友 `_net_show_done` 同显结算页。`exit`/换章都带 `_transitioning` 防重入。
+- **事件与字幕广播**：`send_event("scare", msg)`（`_on_scare` 本地触发时发，远端只显示字幕不吃二次惊吓）、`send_event("subtitle", text)`（观察旁白 `_on_observe` 仅非远端触发时发、旁白 `_play_narration` 播完后发）、`send_event("leave", my_id)`（离房通知）。进度类环境恐怖（查房异常激活/灯闪/掉落）仍由确定性世界在两端各自重放（`_after_progress` 由交互事件驱动），实测两端 `anomalies.active` 一致。
+- **联机边界**：联机中 `_save_now` 直接返回（不污染单人存档，`_net_host_left` 走 `back_to_menu(false)`）；`_pause` 在联机中不冻结世界（只收本地输入）；`back_to_menu` 发 `leave` + `close` 并清远端替身；`server_disconnected` → `_server_gone` → `_net_host_left` 提示并回菜单；游戏中有人进出不再弹大厅（只在菜单且未加载时显示大厅），大厅只在大厅阶段出现。
+- **远端队友**：10Hz 位姿改 12~14 倍率的插值跟随（首帧或 >8m 瞬移直接落位），手电开合同步；河里仍是程序化胶囊+头+手电。
+- **顺手修掉的旧缺陷**：`night_access.gd` 的滑动门（挂号处 / 药房 / 后廊 / 值班室）在 `tick` 里滑开完成后没有任何回调 → 这些门永远不会触发 `_after_progress`，1.13 设计的开门旁白（`c0_west_open/c0_rx_open/c0_duty_open/c0_gate_open`）与门口查房异常队列（`anom_west/rx`）实际从未触发。现 `access.on_opened = Callable(self,"_after_progress")`，滑开完成时回报。
+- **CLI 便利参数**：`--net-direct-host` / `--net-direct-join <addr>`（与已有 `--net-host/--net-join <房间号>` 并存）。
+
+### 13.2 现在怎么联机（1.15+）
+
+- **同一 WiFi / 热点**：两台设备都装 1.15+ → 菜单「多人联机 · 直连」→ 房主点「创建直连房间」→ 另一端点「刷新附近房间」后点列表加入（或直接输房主 IP，如 `192.168.1.23`）→ 房主在大厅选章节，点「统一开始夜班」。支持 2~4 人（上限 4）。
+- **异地**：房主用 cpolar（`cpolar tcp 9000`）、路由器端口映射或花生壳把 TCP 9000 映射到公网，客端在「直连加入」填 `公网域名:端口`（例 `xxxx.cpolar.cn:12345`）；或者两台设备都装 Tailscale / ZeroTier 组虚拟局域网，当同一 WiFi 用（可被「附近房间」发现）。免费穿透延迟较高、端口可能变，适合 2 人试玩。
+- 注意：两端版本号必须一致（`net_session._local_version`）；同一台电脑同时开多个实例做测试时用 `--net-direct-host` / `--net-direct-join 127.0.0.1`。
+
+### 13.3 验收（详见 `tools/env_pass/opt_21/验证.txt`）
+
+- `net_e2e.gd` 三进程真实 ENet 回环（房主 / 队友 / 迟到者）：连接 → 统一开局（序章）→ 取钥匙 + 开门（门开完成回调触发旁白+查房异常）→ 两端异常一致 → 切到第一章（队友跟随过加载页）→ 交班本进度同步 → 队友退出 → 迟到者中途加入直接落到第一章并带护士交班本进度与 2 条线索板 → 全程 PASS；`lan_scan_test.gd` 验证 UDP 广播可被发现、关房后消失。
+- 回归：`net_logic_test`、`test_19`、`test_20`、`clear_test`、`test_18`、`test_A`、`test_B`、`test_C1`、`test_C1_main`、`scare`、`face_points`、`visual_pc`（无头）与 `save_restore`×2、`mobile_ui`、`touch_v2`、`test_17`、`C1_begin`（窗口）全部 FAILURES=0。
+- 1.15 模拟器冷升级 PASS（见 `tools/droid/crashfix/release/v18/`），APK `Android/Share/1.15/NightWard-1.15.apk`（code 18，72,663,895 B，sha256 `a0bc50ef…`）。
+
+### 13.4 尚未做
+
+- WebRTC P2P 打洞（§12 引擎无模块）；公共信令/房间号服务（8787 仍需电脑跑 `patch/server.py`）；断线重连；队友名字、语音、表情；4 人房满载实测；真机双机实测；跨平台（PC↔手机已同一 ENet 协议，模拟器/真机未实测）。
 
 ---
 

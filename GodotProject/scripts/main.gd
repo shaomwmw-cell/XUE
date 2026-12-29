@@ -59,6 +59,14 @@ var lobby_hint: Label
 var lobby_status: Label
 var lobby_start: Button
 var lobby_slots: Array = []
+# 1.15 联机：大厅章节选择、附近房间列表、中途加入与状态对齐缓冲、远端插值目标。
+var lobby_ch_btn: Button
+var lobby_ch: int = 0
+var _scan_btns: Array = []
+var _net_rooms: Array = []
+var _net_pending_join: Dictionary = {}
+var _net_pending_state: Dictionary = {}
+var remote_targets: Dictionary = {}
 var _overlays: Array = []
 var _last_vp: Vector2 = Vector2.ZERO
 var continue_button: Button
@@ -481,55 +489,99 @@ func _build_phone_settings() -> void:
 	)
 
 func _multiplayer_ui() -> void:
-	var mb:=_dialog(multiplayer_panel,"多人联机","房间号 / 直连",560,560)
-	room_label=U.label(mb,"未加入房间",40,108,480,48,28,U.PAPER,HORIZONTAL_ALIGNMENT_CENTER)
-	room_status=U.label(mb,"创建房间，或输入队友的 6 位房间号",40,158,480,34,16,U.MUTED,HORIZONTAL_ALIGNMENT_CENTER)
-	U.label(mb,"输入房间号",40,206,300,32,17,U.PAPER)
+	var mb:=_dialog(multiplayer_panel,"多人联机","房间号 / 直连",560,620)
+	room_label=U.label(mb,"未加入房间",40,110,480,44,28,U.PAPER,HORIZONTAL_ALIGNMENT_CENTER)
+	room_status=U.label(mb,"点「刷新附近房间」找同一 WiFi 的队友，或让队友输入你的 IP",40,154,480,44,15,U.MUTED,HORIZONTAL_ALIGNMENT_CENTER)
+	room_status.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	direct_hint=U.label(mb,"直连  ·  不需要电脑服务，同一 WiFi / 热点即可",40,202,480,28,16,U.TEAL)
+	direct_input=LineEdit.new()
+	direct_input.placeholder_text="房主 IP 或 IP:端口（异地填映射地址）"
+	U.put(mb,direct_input,40,232,330,48)
+	U.button(mb,"直连加入",380,232,140,48,true).pressed.connect(func():net.call("join_direct",direct_input.text))
+	U.button(mb,"创建直连房间",40,290,230,50,true).pressed.connect(func():net.call("host_direct"))
+	U.button(mb,"刷新附近房间",290,290,230,50).pressed.connect(func():
+		_net_rooms.clear()
+		for sb in _scan_btns:sb.visible=false
+		room_status.text="正在搜索同一 WiFi 下的房间…"
+		net.call("scan_lan",2.4)
+	)
+	_scan_btns.clear()
+	for i in 2:
+		var sb:=U.button(mb,"",40,348+i*48,480,44,false,16)
+		sb.visible=false
+		sb.pressed.connect(_join_scanned.bind(i))
+		_scan_btns.append(sb)
+	U.label(mb,"房间号（需在电脑上运行 patch/server.py）",40,448,340,26,14,U.MUTED)
 	room_input=LineEdit.new()
 	room_input.placeholder_text="6 位数字"
 	room_input.max_length=6
-	U.put(mb,room_input,40,240,300,48)
-	U.button(mb,"加入房间",350,240,170,48).pressed.connect(func():net.call("join_room",room_input.text))
-	U.button(mb,"创建房间",40,300,230,52,true).pressed.connect(func():net.call("host_room"))
-	room_start=U.button(mb,"开始夜班",290,300,230,52,true)
+	U.put(mb,room_input,40,478,220,46)
+	U.button(mb,"加入房间",270,478,120,46).pressed.connect(func():net.call("join_room",room_input.text))
+	U.button(mb,"创建房间",400,478,120,46).pressed.connect(func():net.call("host_room"))
+	room_start=U.button(mb,"开始夜班",40,536,230,48,false,19 if phone else 16)
 	room_start.disabled=true
 	room_start.pressed.connect(func():net.call("start_game"))
-	U.rect(mb,40,364,480,1,Color("d2e9db38"))
-	direct_hint=U.label(mb,"直连  ·  不需要电脑服务",40,374,480,30,16,U.TEAL)
-	direct_input=LineEdit.new()
-	direct_input.placeholder_text="房主 IP，例如 10.105.83.187"
-	U.put(mb,direct_input,40,408,340,48)
-	U.button(mb,"直连加入",390,408,130,48).pressed.connect(func():net.call("join_direct",direct_input.text))
-	U.button(mb,"创建直连房间",40,470,230,52,true).pressed.connect(func():net.call("host_direct"))
-	U.button(mb,"返回主菜单",290,470,230,52).pressed.connect(func():
+	U.button(mb,"返回主菜单",290,536,230,48).pressed.connect(func():
 		net.call("close")
 		_net_members("",[],false)
 		multiplayer_panel.hide()
 	)
 
+func _join_scanned(idx: int) -> void:
+	if idx < 0 or idx >= _net_rooms.size():return
+	var r: Dictionary = _net_rooms[idx]
+	net.call("join_direct",str(r.get("addr","")))
+
+func _net_scan(rooms: Array) -> void:
+	_net_rooms=rooms
+	for i in _scan_btns.size():
+		var sb: Button = _scan_btns[i]
+		if i < rooms.size():
+			var r: Dictionary = rooms[i]
+			sb.text="加入  %s   ·   %d 人   ·   %s" % [str(r.get("addr","")),int(r.get("n",1)),("第一章 · 住院楼" if int(r.get("ch",0))==1 else "序章 · 门诊楼")]
+			sb.visible=true
+		else:
+			sb.visible=false
+	room_status.text=("找到 %d 个附近房间，点下面的按钮直接加入" % rooms.size()) if rooms.size()>0 else "没搜到房间：确认房主已点「创建直连房间」，且两台设备在同一 WiFi / 热点"
+
 func _build_lobby() -> void:
-	# 建房/加入后的「夜班值班室」等候页：成员槽位 + 房主统一开始。
+	# 建房/加入后的「夜班值班室」等候页：成员槽位 + 房主选章节 + 房主统一开始。
 	lobby_panel=_overlay(menu,"Lobby")
 	lobby_panel.visibility_changed.connect(_menu_focus)
-	var b:=_dialog(lobby_panel,"夜班值班室","等待交接班",600,560)
-	lobby_code=U.label(b,"房间  ------",40,112,520,54,29,U.PAPER,HORIZONTAL_ALIGNMENT_CENTER)
-	lobby_hint=U.label(b,"",40,166,520,32,15,U.MUTED,HORIZONTAL_ALIGNMENT_CENTER)
+	var b:=_dialog(lobby_panel,"夜班值班室","等待交接班",600,600)
+	lobby_code=U.label(b,"房间  ------",40,108,520,48,27,U.PAPER,HORIZONTAL_ALIGNMENT_CENTER)
+	lobby_hint=U.label(b,"",40,156,520,30,15,U.MUTED,HORIZONTAL_ALIGNMENT_CENTER)
 	lobby_slots.clear()
 	for i in range(4):
-		var row:=U.panel(b,40,206+i*58,520,50,Color("0c181ad9"))
-		U.rect(row,0,0,4,50,U.RED if i==0 else Color("88c9bd88"))
-		var s:=U.label(row,"值班员 %02d      等待加入…"%(i+1),22,4,470,42,18,U.MUTED)
-		lobby_slots.append(s)
-	lobby_status=U.label(b,"",40,448,520,34,15,U.MUTED,HORIZONTAL_ALIGNMENT_CENTER)
-	lobby_start=U.button(b,"统一开始夜班",40,490,300,52,true)
+		var row:=U.panel(b,40,190+i*54,520,48,Color("0c181ad9"))
+		U.rect(row,0,0,4,48,U.RED if i==0 else Color("88c9bd88"))
+		var sl:=U.label(row,"值班员 %02d      等待加入…"%(i+1),22,3,470,42,18,U.MUTED)
+		lobby_slots.append(sl)
+	lobby_status=U.label(b,"",40,406,520,30,15,U.MUTED,HORIZONTAL_ALIGNMENT_CENTER)
+	lobby_ch_btn=U.button(b,"开始章节：序章 · 门诊楼",40,440,520,46,false,19 if phone else 16)
+	lobby_ch_btn.pressed.connect(_lobby_toggle_ch)
+	lobby_start=U.button(b,"统一开始夜班",40,498,300,50,true)
 	lobby_start.disabled=true
 	lobby_start.pressed.connect(func():net.call("start_game"))
-	U.button(b,"离开房间",350,490,210,52).pressed.connect(func():
+	U.button(b,"离开房间",350,498,210,50).pressed.connect(func():
 		net.call("close")
 		lobby_panel.hide()
 		multiplayer_panel.show()
 	)
+	_set_lobby_ch(0)
 
+func _lobby_toggle_ch() -> void:
+	if not (net!=null and bool(net.get("active")) and bool(net.get("is_host"))):return
+	_set_lobby_ch(1 - lobby_ch)
+	net.set("selected_chapter",lobby_ch)
+	net.call("send_cmd","lobby_ch",str(lobby_ch))
+
+func _set_lobby_ch(ch: int) -> void:
+	lobby_ch=clampi(ch,0,1)
+	if lobby_ch_btn==null:return
+	var host: bool = net!=null and bool(net.get("active")) and bool(net.get("is_host"))
+	lobby_ch_btn.text="开始章节：%s%s" % [("第一章 · 住院楼" if lobby_ch==1 else "序章 · 门诊楼"),("（点击切换）" if host else "")]
+	lobby_ch_btn.disabled=not host
 
 func _refresh_lobby(code:String,ids:Array,host:bool)->void:
 	if lobby_panel==null:return
@@ -551,6 +603,8 @@ func _refresh_lobby(code:String,ids:Array,host:bool)->void:
 			s.add_theme_color_override("font_color",U.MUTED)
 	lobby_status.text="%d / 4 人   ·   %s" % [ids.size(),"房主可统一开始夜班" if host else "等待房主开始夜班"]
 	lobby_start.disabled=not host
+	if host and net!=null:net.set("selected_chapter",lobby_ch)
+	_set_lobby_ch(lobby_ch)
 
 
 func _loading_step(percent:int, text:String)->void:
@@ -582,12 +636,14 @@ func _enter_with_loading(chapter_index:=0, restore:Dictionary={})->void:
 	await loading.finish()
 	loading_busy=false
 	print("[NightWard] ",Time.get_ticks_msec()," ms | hospital ready")
+	_net_after_enter()
 
 func _begin()->void:
 	if loading_busy or settings_panel.visible or multiplayer_panel.visible or (lobby_panel!=null and lobby_panel.visible) or start_button.disabled:return
 	# 单人入口不依赖网络初始化，也不关闭引擎的默认离线 peer。
 	if is_instance_valid(net) and net.is_inside_tree() and net.get("active"):
 		net.call("close")
+	_net_clear_remote()
 	_clear_save()
 	start_button.disabled=true
 	start_button.text="正在进入门诊楼…"
@@ -600,6 +656,7 @@ func _begin_chapter(idx:int)->void:
 	if loading_busy or settings_panel.visible or multiplayer_panel.visible or (lobby_panel!=null and lobby_panel.visible) or start_button.disabled:return
 	if is_instance_valid(net) and net.is_inside_tree() and net.get("active"):
 		net.call("close")
+	_net_clear_remote()
 	_clear_save()
 	start_button.disabled=true
 	await _enter_with_loading(idx)
@@ -613,6 +670,7 @@ func _continue_saved()->void:
 		return
 	if is_instance_valid(net) and net.is_inside_tree() and net.get("active"):
 		net.call("close")
+	_net_clear_remote()
 	var ch:int=clampi(int(d.get("chapter",0)),0,1)
 	start_button.disabled=true
 	await _enter_with_loading(ch,d)
@@ -812,7 +870,11 @@ func _pause()->void:
 	if phone:deck.release_all()
 	player.input_enabled=false
 	player.release_mouse()
-	world.process_mode=Node.PROCESS_MODE_DISABLED
+	# 1.15：联机中暂停不冻结世界（队友还在走），只收起自己的输入。
+	if net!=null and bool(net.get("active")):
+		world.process_mode=Node.PROCESS_MODE_INHERIT
+	else:
+		world.process_mode=Node.PROCESS_MODE_DISABLED
 
 func _resume()->void:
 	audio.set_ambient(ambient_choice)
@@ -847,6 +909,7 @@ func _process(delta:float)->void:
 		if pose_timer<=0.0:
 			pose_timer=0.1
 			net.call("send_pose",player.global_position,player.yaw,player.pitch,player.flash_on,player.crouching)
+	_tick_remote(delta)
 
 # 1.14：把玩家的手电电量/体力/紧张值同步到 HUD、屏幕暗角与心跳。
 func _tick_state_fx(_delta: float) -> void:
@@ -892,12 +955,23 @@ func _init_net()->void:
 	net.set("on_event",Callable(self,"_net_event"))
 	net.set("on_members",Callable(self,"_net_members"))
 	net.set("on_room",Callable(self,"_net_room"))
+	# 1.15 联机：附近房间 / 中途加入 / 状态对齐 / 房主指令 / 房主离开。
+	net.set("on_scan",Callable(self,"_net_scan"))
+	net.set("on_peer_join",Callable(self,"_net_peer_join"))
+	net.set("on_state",Callable(self,"_net_state"))
+	net.set("on_cmd",Callable(self,"_net_cmd"))
+	net.set("on_host_left",Callable(self,"_net_host_left"))
 	var ua:=OS.get_cmdline_user_args()
 	if "--net-host" in ua:
 		net.call("host_room")
 	elif "--net-join" in ua:
 		var i:=ua.find("--net-join")
 		if i+1<ua.size():net.call("join_room",ua[i+1])
+	elif "--net-direct-host" in ua:
+		net.call("host_direct")
+	elif "--net-direct-join" in ua:
+		var j:=ua.find("--net-direct-join")
+		if j+1<ua.size():net.call("join_direct",ua[j+1])
 
 func _remote_avatar(id:int)->Node3D:
 	if remote_players.has(id):return remote_players[id]
@@ -932,19 +1006,163 @@ func _net_pose(sender:int,p:Vector3,yaw:float,pitch:float,flash:bool,crouch:bool
 		if remote_players.has(sender):
 			remote_players[sender].queue_free()
 			remote_players.erase(sender)
+		remote_targets.erase(sender)
 		return
 	var n:=_remote_avatar(sender)
-	n.global_position=p
-	n.rotation.y=yaw
+	# 1.15：10Hz 位姿改成插值跟随；首次出现或瞬移（>8m）直接落位。
+	if not remote_targets.has(sender) or n.global_position.distance_to(p) > 8.0:
+		n.global_position=p
+		n.rotation.y=yaw
+	remote_targets[sender]={"p":p,"yaw":yaw}
 	var t:=n.get_node_or_null("Torch") as SpotLight3D
 	if t!=null:t.visible=flash
+
+func _tick_remote(delta: float) -> void:
+	for id in remote_players.keys():
+		var n: Node3D = remote_players[id]
+		if not is_instance_valid(n) or not remote_targets.has(id):continue
+		var t: Dictionary = remote_targets[id]
+		n.global_position = n.global_position.lerp(t["p"],clampf(delta * 12.0,0.0,1.0))
+		n.rotation.y = lerp_angle(n.rotation.y,float(t["yaw"]),clampf(delta * 14.0,0.0,1.0))
+
+func _net_clear_remote() -> void:
+	for id in remote_players.keys():
+		var n = remote_players[id]
+		if is_instance_valid(n):n.queue_free()
+	remote_players.clear()
+	remote_targets.clear()
 
 func _net_event(sender:int,kind:String,text:String)->void:
 	if kind=="start":
 		if lobby_panel!=null:lobby_panel.hide()
-		_enter_with_loading()
+		var ch_idx:=clampi(int(text) if text!="" else 0,0,1)
+		_enter_with_loading(ch_idx)
+	elif kind=="chapter":
+		_net_follow_chapter(text)
+	elif kind=="leave":
+		var me := str(int(net.get("my_id"))) if net!=null else ""
+		if text!="" and text!=me:
+			_show_subtitle("有队友离开了夜班")
 	elif kind=="scare" or kind=="subtitle":
 		if text!="":_show_subtitle(text)
+
+# 1.15：队友跟随房主切章（走同一套过场，不加“下一章”的双保险）。
+func _net_follow_chapter(arg: String) -> void:
+	if arg=="done":
+		_net_show_done()
+		return
+	if net!=null and bool(net.get("is_host")):return
+	var idx:=clampi(int(arg),0,1)
+	if _transitioning or not in_game or chapter==idx:return
+	_transitioning=true
+	if player!=null:
+		player.input_enabled=false
+		player.release_mouse()
+	if phone and deck!=null:deck.release_all()
+	audio.set_heartbeat(0.0)
+	_show_subtitle("后廊铁门已开 · 前往住院楼" if idx==1 else "白灯笼往住院楼飘去……",1.5)
+	_carry_journal=journal_entries.duplicate(true)
+	_carry_time=watch.time_of_day
+	var session:=current_session
+	await get_tree().create_timer(1.0).timeout
+	if session!=current_session or not in_game:
+		_transitioning=false
+		return
+	if pause_panel.visible:_resume()
+	if journal_panel.visible:_close_journal()
+	if doc_panel.visible:_close_doc()
+	audio.stop_voice()
+	await _enter_with_loading(idx)
+	_transitioning=false
+
+func _net_show_done() -> void:
+	if not in_game:return
+	_show_subtitle("后廊铁门已开 · 第一章完成")
+	var session:=current_session
+	await get_tree().create_timer(1.2).timeout
+	if session!=current_session or not in_game:return
+	if pause_panel.visible:_resume()
+	journal_panel.hide()
+	doc_title.text="第一章完成"
+	doc_body.text="307 病房的值班钥匙打开了后廊铁门。\n\n连廊尽头是旧楼，白灯笼还亮着。下一章「医技楼」正在制作中。\n\n本次收集线索 " + str(journal_entries.size()) + " 条。"
+	doc_panel.visible=true
+	if player!=null:
+		player.input_enabled=false
+		player.release_mouse()
+
+func _net_cmd(cmd: String, arg: String) -> void:
+	if cmd=="lobby_ch":
+		_set_lobby_ch(int(arg))
+
+# 1.15：房主收到队友加入：在游戏中就把当前章节+世界快照发给他（中途加入对齐进度）。
+func _net_peer_join(id: int) -> void:
+	if not in_game or world==null or player==null:
+		return
+	var snap:=_world_snapshot()
+	if snap.is_empty() or loading_busy:
+		_net_pending_join[id]=true
+		return
+	snap.erase("pos");snap.erase("yaw");snap.erase("pitch")
+	net.call("send_state_to",id,chapter,snap)
+
+func _net_state(ch: int, data: Dictionary) -> void:
+	if lobby_panel!=null:lobby_panel.hide()
+	if data.is_empty():return
+	if loading_busy:
+		_net_pending_state={"ch":ch,"data":data}
+		return
+	if in_game and chapter==ch and world!=null:
+		_net_apply_restore_state(data)
+		return
+	await _enter_with_loading(clampi(ch,0,1),data)
+
+func _net_apply_restore_state(d: Dictionary) -> void:
+	if world==null or d.is_empty():return
+	var je=d.get("journal_entries",[])
+	if je is Array:
+		journal_entries.clear()
+		for e in je:
+			if e is Dictionary:
+				journal_entries.append({"title":str(e.get("title","")),"text":str(e.get("text",""))})
+	var ws=d.get("world",{})
+	if not ws.is_empty() and world.has_method("import_state"):
+		world.import_state(ws)
+		if world.has_method("skip_intro"):world.skip_intro()
+	if d.has("time_of_day"):
+		watch.time_of_day=clampf(float(d.get("time_of_day",watch.time_of_day)),0.0,86399.0)
+		watch.last_second=-1
+		watch.last_state=-1
+		watch.tick(0,world)
+	clue_label.text="线索 %02d" % journal_entries.size()
+	_update_journal()
+
+# 1.15：加载页结束后应用排队的房主快照，并把积压加入者补发一份状态。
+func _net_after_enter() -> void:
+	if not _net_pending_state.is_empty():
+		var st:=_net_pending_state
+		_net_pending_state={}
+		if int(st.get("ch",-1))==chapter:
+			_net_apply_restore_state(st.get("data",{}))
+	if net==null or not bool(net.get("active")) or not bool(net.get("is_host")) or _net_pending_join.is_empty():
+		return
+	var snap:=_world_snapshot()
+	if snap.is_empty():return
+	snap.erase("pos");snap.erase("yaw");snap.erase("pitch")
+	for id in _net_pending_join.keys():
+		net.call("send_state_to",int(id),chapter,snap)
+	_net_pending_join.clear()
+
+func _net_host_left() -> void:
+	_net_clear_remote()
+	net_remote_event=false
+	if in_game:
+		back_to_menu(false)
+	if lobby_panel!=null:lobby_panel.hide()
+	if room_status!=null:room_status.text="房主已离开，联机结束"
+	if room_label!=null:room_label.text="未加入房间"
+	if multiplayer_panel!=null and menu!=null and menu.visible and not settings_panel.visible:
+		multiplayer_panel.show()
+	_refresh_continue()
 
 func _net_members(code:String,ids:Array,host:bool)->void:
 	var direct:bool = str(net.get("mode"))=="direct" and bool(net.get("active"))
@@ -959,9 +1177,9 @@ func _net_members(code:String,ids:Array,host:bool)->void:
 		else:room_status.text="创建房间，或输入队友的 6 位房间号"
 	if room_start!=null:
 		room_start.disabled=not (host and (code!="" or direct))
-	# 有成员 = 已建房/已加入，自动切到值班室等候页；离开则退回联机面板。
+	# 有成员 = 已建房/已加入，自动切到值班室等候页；已在游戏中（联机中途有人进出）只更新状态，不弹大厅。
 	if lobby_panel!=null:
-		if ids.size()>0:
+		if ids.size()>0 and not in_game and not loading_busy:
 			_refresh_lobby(code,ids,host)
 			if not lobby_panel.visible:
 				lobby_panel.show()
@@ -1102,11 +1320,17 @@ func start_game(mode: int, progress:=Callable(), restore:Dictionary={}) -> void:
 	VS.apply(self)
 	_show_subtitle("左摇杆移动 · 右侧滑动看 · 手电/调查在右下，⋯ 展开更多" if phone else "空格  跳跃    /    E  调查    /    按住 Tab 使用鼠标")
 
-func back_to_menu() -> void:
-	_save_now()
+func back_to_menu(save_it:bool=true) -> void:
+	if save_it:_save_now()
 	_narrate_queue.clear()
 	audio.stop_actions()
 	audio.stop_voice()
+	# 1.15：联机中回菜单 = 离开联机，并通知队友。
+	if net!=null and bool(net.get("active")):
+		net.call("send_event","leave",str(int(net.get("my_id"))))
+		net.call("close")
+	_net_clear_remote()
+	net_remote_event=false
 	if lobby_panel!=null:lobby_panel.hide()
 	current_session+=1
 	_transitioning=false
@@ -1143,6 +1367,8 @@ func _world_snapshot()->Dictionary:
 	}
 
 func _save_now()->void:
+	# 1.15：联机进度不写入单人存档（避免单机「继续夜班」读到联机状态）。
+	if net!=null and bool(net.get("active")):return
 	var d:=_world_snapshot()
 	if d.is_empty():return
 	var f:=FileAccess.open(SAVE_PATH,FileAccess.WRITE)
@@ -1299,6 +1525,8 @@ func _on_scare(msg: String) -> void:
 		if msg!="":_show_subtitle(msg)
 		return
 	if player != null:player.add_tension(0.30)
+	if net!=null and bool(net.get("active")) and msg!="":
+		net.call("send_event","scare",msg)
 	var tw := create_tween()
 	tw.tween_property(flash_rect, "color:a", 0.75, 0.05)
 	tw.tween_property(flash_rect, "color:a", 0.0, 0.22)
@@ -1347,9 +1575,14 @@ func _face_hide() -> void:
 func _on_clear() -> void:
 	if _transitioning:
 		return
+	# 1.15 联机：切章与结算由房主裁决，队友只跟随 "chapter" 事件，不被自己的本地交互触发。
+	if net!=null and bool(net.get("active")) and not bool(net.get("is_host")):
+		return
 	if chapter == 0:
 		# 1.14：序章通关不再停在结算页，自动过加载页进入第一章 · 住院楼（不用重开游戏）。
 		_transitioning = true
+		if net!=null and bool(net.get("active")) and bool(net.get("is_host")):
+			net.call("send_event","chapter","1")
 		_show_subtitle("后廊铁门已开 · 前往住院楼")
 		if player != null:
 			player.input_enabled = false
@@ -1380,6 +1613,8 @@ func _on_clear() -> void:
 		_transitioning=false
 		return
 	_show_subtitle("后廊铁门已开 · 第一章完成" if chapter == 1 else "铁门已开 · 本章完成")
+	if net!=null and bool(net.get("active")) and bool(net.get("is_host")):
+		net.call("send_event","chapter","done")
 	var session:=current_session
 	await get_tree().create_timer(1.2).timeout
 	if session!=current_session or not in_game:return
@@ -1390,7 +1625,6 @@ func _on_clear() -> void:
 	doc_panel.visible = true
 	player.input_enabled = false
 	player.release_mouse()
-	_save_now()
 
 func _show_subtitle(t: String, hold: float = 3.6) -> void:
 	if subtitle_tween:subtitle_tween.kill()
@@ -1428,6 +1662,8 @@ func _play_narration(id: String) -> void:
 	if audio.voice_player!=null and audio.voice_player.playing and audio.voice_player.stream!=null:
 		hold=audio.voice_player.stream.get_length()+0.5
 	_show_subtitle(text,hold)
+	if net!=null and bool(net.get("active")):
+		net.call("send_event","subtitle",text)
 
 func _drain_narrate() -> void:
 	if not in_game or doc_panel.visible or _narrate_queue.is_empty():return
@@ -1436,9 +1672,12 @@ func _drain_narrate() -> void:
 
 # 1.12 旁白观察：非线索类物件不再弹整页档案，只用一行内心独白字幕。
 func _on_observe(text: String) -> void:
-	if not in_game or net_remote_event or text=="":return
+	if not in_game or text=="":return
 	if doc_panel.visible:return
 	_show_subtitle(text,3.4)
+	# 1.15：本地触发的观察旁白广播给队友；远端事件只显示不回播（避免回声）。
+	if net!=null and bool(net.get("active")) and not net_remote_event:
+		net.call("send_event","subtitle",text)
 
 func _update_journal()->void:
 	var list:VBoxContainer=journal_panel.get_node("Panel/Scroll/List")

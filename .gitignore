@@ -8,9 +8,9 @@
 /Android/*
 !/Android/待上传/
 /Android/待上传/*
-!/Android/待上传/1.14/
-/Android/待上传/1.14/*
-!/Android/待上传/1.14/NightWard-1.14.apk
+!/Android/待上传/1.15/
+/Android/待上传/1.15/*
+!/Android/待上传/1.15/NightWard-1.14.apk
 !/tools/
 /tools/*
 !/tools/droid/

@@ -418,6 +418,7 @@ func _build(progress := Callable()) -> void:
 	if progress.is_valid():await progress.call(78,"核对夜班记录")
 	shift.build(room,rounds)
 	access.build(room,rounds,doors)
+	access.on_opened=Callable(self,"_after_progress")
 	_apply_story_setup()
 	horror.setup(room, audio)
 	anomalies.setup(self, room, audio, ANOM_DEFS)
