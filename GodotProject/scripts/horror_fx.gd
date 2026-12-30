@@ -92,7 +92,7 @@ func apparition(pos: Vector3, yaw: float, ttl: float) -> void:
 	else: watcher(pos, yaw, ttl)
 
 # 远处人影需要被看见后才会因靠近而消失，最长停留时间仍有上限。
-func watcher(pos: Vector3, yaw: float = 0.0, ttl: float = 9.0, rim: bool = true) -> Node3D:
+func watcher(pos: Vector3, yaw: float = 0.0, ttl: float = 9.0, rim: bool = true, eid: int = 0) -> Node3D:
 	var fig := B.scare_figure(root, pos)
 	fig.rotation.y = yaw
 	fig.visible = true
@@ -100,7 +100,8 @@ func watcher(pos: Vector3, yaw: float = 0.0, ttl: float = 9.0, rim: bool = true)
 		var glow := B.light(fig, Vector3(0, 1.75, 0.35), Color("9fc7cf"), 0.5, 2.4)
 		glow.shadow_enabled = false
 		glow.light_specular = 0.1
-	watchers.append({"node": fig, "ttl": ttl, "seen": 0.0, "phase": randf() * TAU})
+	watchers.append({"node": fig, "ttl": ttl, "seen": 0.0, "phase": randf() * TAU,
+		"shared": eid > 0, "eid": eid, "hint": false})
 	props.append(fig)
 	return fig
 
@@ -262,20 +263,34 @@ func tick(delta: float, player_pos: Vector3, camera: Camera3D, world: Node3D) ->
 		d.y = 0.0
 		if visible_at(camera, world, n.global_position + Vector3.UP * 1.4):
 			w.seen += delta
-		if w.ttl <= 0.0 and w.seen < 0.5 and not w.has("echo"):
-			w.echo = true
-			w.ttl = 4.5
-			whisper_behind(camera)
-			var spot := open_spot(world, camera)
-			if spot.distance_to(player_pos) > 0.9:
-				n.global_position = spot
-			continue
-		if w.ttl <= 0.0 or (w.seen >= 2.5 and d.length() < 2.5):
-			if audio != null and d.length() < 4.4:
-				audio.at("extra_whisper", n.global_position + Vector3.UP * 1.4, 0.5, 300)
-			props.erase(n)
-			n.queue_free()
-			watchers.remove_at(i)
-			continue
+		if bool(w.get("shared", false)):
+			# 1.29 P0-04：共享异象保持房主分配的落点与消失时刻；
+			# 背身/隔墙/阅读的玩家只收到来自原方向的个人脚步/低语提示，不改共享实体位置。
+			if not bool(w.get("hint", false)) and w.seen < 0.4 and w.ttl > 0.5:
+				w.hint = true
+				if audio != null:
+					audio.at("sc_step_slow", n.global_position + Vector3.UP * 1.2, 0.42, 200)
+					audio.at("sc_whisper1", n.global_position + Vector3.UP * 1.4, 0.36, 200)
+			if w.ttl <= 0.0:
+				props.erase(n)
+				n.queue_free()
+				watchers.remove_at(i)
+				continue
+		else:
+			if w.ttl <= 0.0 and w.seen < 0.5 and not w.has("echo"):
+				w.echo = true
+				w.ttl = 4.5
+				whisper_behind(camera)
+				var spot := open_spot(world, camera)
+				if spot.distance_to(player_pos) > 0.9:
+					n.global_position = spot
+				continue
+			if w.ttl <= 0.0 or (w.seen >= 2.5 and d.length() < 2.5):
+				if audio != null and d.length() < 4.4:
+					audio.at("extra_whisper", n.global_position + Vector3.UP * 1.4, 0.5, 300)
+				props.erase(n)
+				n.queue_free()
+				watchers.remove_at(i)
+				continue
 		n.rotation.y = atan2(-d.x, -d.z)
 		n.rotation.z = sin(clock * 1.6 + float(w.phase)) * 0.024

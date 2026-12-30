@@ -44,6 +44,9 @@ var net: Node
 var remote_players: Dictionary = {}
 var net_remote_event: bool = false
 var played_scares := {}
+# 1.29 P0-04：房主分配的共享异象编号（eid）、开始时间与剩余阶段。
+var haunt_eid := 0
+var active_haunts: Dictionary = {}
 var shift := preload("res://scripts/night_shift.gd").new()
 var pending_stations: Array[int] = []
 var pending_scares: Array[Dictionary] = []
@@ -1512,6 +1515,9 @@ func _net_apply_restore_state(d: Dictionary) -> void:
 		world.import_state(ws)
 		if d.has("shift"): shift.apply(d.shift)
 		if world.has_method("skip_intro"):world.skip_intro()
+	if d.get("haunts", []) is Array:
+		for h in d["haunts"]:
+			if h is Dictionary and _valid_scare(h): _accept_scare(h)
 	if d.has("time_of_day"):
 		watch.time_of_day=clampf(float(d.get("time_of_day",watch.time_of_day)),0.0,86399.0)
 		watch.last_second=-1
@@ -1726,6 +1732,8 @@ func start_game(mode: int, progress:=Callable(), restore:Dictionary={}) -> void:
 	world.horror.request_double = _request_double
 	world.calls.on_press = _press_station
 	played_scares.clear()
+	active_haunts.clear()
+	pending_scares.clear()
 	deferred_face = ""
 	last_face_ms = -10000
 	_narrate_queue.clear()
@@ -1820,6 +1828,7 @@ func _world_snapshot()->Dictionary:
 		"journal_entries":journal_entries.duplicate(true),
 		"world":world.export_state(),
 		"shift":shift.snapshot(),
+		"haunts":active_haunts.values(),
 		"time_of_day":watch.time_of_day
 	}
 
@@ -2034,15 +2043,35 @@ func _valid_scare(event: Dictionary) -> bool:
 func _accept_scare(event: Dictionary) -> void:
 	if not in_game or world == null or int(event.ch) != chapter: return
 	var pos := Vector3(event.x, 0, event.z)
+	var eid := int(event.get("eid", 0))
+	var t0 := int(event.get("t0", 0))
+	if eid == 0 and (net == null or not net.active or net.is_host):
+		haunt_eid += 1
+		eid = haunt_eid
+		t0 = Time.get_ticks_msec()
+		event["eid"] = eid
+		event["t0"] = t0
 	var key := str(event.kind) + (str(event.msg) if event.kind != "figure" else "%.2f/%.2f" % [pos.x,pos.z])
-	if played_scares.has(key) or played_scares.size() >= 64: return
+	if eid > 0:
+		# 按房主分配的事件编号去重；迟到者只播剩余阶段；保留旧去重表供既有回归读取。
+		if active_haunts.has(eid) or active_haunts.size() >= 64: return
+		var elapsed := maxf(0.0, float(Time.get_ticks_msec() - t0) * 0.001)
+		var remain := clampf(float(event.ttl) - elapsed, 0.0, 15.0)
+		if remain <= 0.25: return
+		event["ttl"] = remain
+		active_haunts[eid] = {"ch": chapter, "t0": t0, "ttl": remain,
+			"kind": str(event.kind), "x": pos.x, "z": pos.z}
+		played_scares[key] = true
+	else:
+		if played_scares.has(key) or played_scares.size() >= 64: return
+		played_scares[key] = true
 	if event.kind == "double":
 		if chapter != 1: return
 		if net == null or not net.active or net.is_host:
 			event.skin = player.char_id if remote_actors.is_empty() else remote_actors.values().pick_random().char_id
 		elif not event.get("skin") is String or CharacterRoster.find(event.skin).is_empty(): return
-	played_scares[key] = true
-	if net != null and net.active and net.is_host:
+	if net != null and net.active and net.is_host and not bool(event.get("_sent", false)):
+		event["_sent"] = true
 		net.send_event("haunt", JSON.stringify(event))
 	if event.kind == "cue":
 		net_remote_event = true
@@ -2055,7 +2084,7 @@ func _accept_scare(event: Dictionary) -> void:
 		_show_subtitle("交班本上说，这一层今晚没有人接班。", 4.0)
 		return
 	if event.kind == "figure":
-		world.horror.watcher(pos, event.yaw, clampf(event.ttl, 4.0, 12.0))
+		world.horror.watcher(pos, event.yaw, clampf(event.ttl, 2.5, 12.0), true, eid)
 		audio.at("sc_whoosh", pos + Vector3.UP, 0.55, 150)
 		world.horror_flicker(pos + Vector3.UP * 2.9, 1.7, false)
 		return

@@ -11,6 +11,9 @@ var backup := Vector3.ZERO
 var fading := false
 var dark_time := 0.0
 var world
+# 1.29 P0-04：房主分配的共享异象编号 / 开始时间 / 持续时长，迟到者只播剩余阶段。
+var host_seq := 0
+var seen_eids: Dictionary = {}
 
 func dispose() -> void:
 	if is_instance_valid(double): double.queue_free()
@@ -52,7 +55,9 @@ func choose(shift) -> Array:
 	var skin: String = shift.game.player.char_id
 	if not shift.game.remote_actors.is_empty():
 		skin = shift.game.remote_actors.values().pick_random().char_id
-	return [shift.game.chapter,event,id,at.x,at.z,skin,p.x,p.z]
+	host_seq += 1
+	var ttl_ms: int = int({"shadow": 9000, "blackout": 4600, "echo": 5000, "double": 12000}.get(event, 8000))
+	return [shift.game.chapter,event,id,at.x,at.z,skin,p.x,p.z,host_seq,Time.get_ticks_msec(),ttl_ms]
 
 func clear_floor(a: Vector3,b: Vector3) -> bool:
 	for i in range(1,21):
@@ -61,21 +66,29 @@ func clear_floor(a: Vector3,b: Vector3) -> bool:
 	return world._clear_path(a+Vector3.UP,b+Vector3.UP,"item")
 
 func play(data: Array, shift) -> void:
-	if data.size() != 8: return
+	if data.size() < 8: return
+	var eid := int(data[8]) if data.size() > 8 else 0
+	var t0 := maxi(1, int(data[9])) if data.size() > 9 else Time.get_ticks_msec()
+	var ttl_ms := int(data[10]) if data.size() > 10 else 12000
+	if eid > 0:
+		if seen_eids.has(eid): return
+		seen_eids[eid] = true
+	var remain: float = maxf(0.0, float(ttl_ms - (Time.get_ticks_msec() - t0)) * 0.001) if t0 > 0 else float(ttl_ms) * 0.001
+	if remain <= 0.3: return
 	var at := Vector3(data[3],0,data[4])
 	match data[1]:
 		"blackout":
-			dark_time = 4.6
+			dark_time = maxf(0.4, remain)
 			light(0.04)
 			shift.game.audio.at("sc_fluorescent",at+Vector3.UP*2.8)
 			world.horror.slam(at)
 		"shadow":
-			world.horror.watcher(at,0,10)
-			world.horror_flicker(at + Vector3.UP*3,2.5,false)
+			world.horror.watcher(at,0,remain,true,eid)
+			world.horror_flicker(at + Vector3.UP*3,minf(2.5, remain),false)
 			world.horror.whisper_at(at+Vector3.UP)
 		"echo":
 			world.horror.behind_local(shift.game.player.camera)
-			world.horror_flicker(at + Vector3.UP*3,1.9,false)
+			world.horror_flicker(at + Vector3.UP*3,minf(1.9, remain),false)
 		"double":
 			if is_instance_valid(double): double.queue_free()
 			double = CharacterActor.new()
@@ -88,10 +101,10 @@ func play(data: Array, shift) -> void:
 			double.position = at
 			double.set_motion(true,0.45)
 			origin = at
-			age = 0.0
+			age = maxf(0.0, 12.0 - remain)
 			subject = int(data[2])
 			backup = Vector3(data[6],0,data[7])
-			fading = false
+			fading = age > 6.0
 
 func tick(delta: float,shift) -> void:
 	if dark_time > 0:

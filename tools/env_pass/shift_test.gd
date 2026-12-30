@@ -90,8 +90,8 @@ func run() -> void:
 		check(shift.shield == 0 and not shift.blocked(),"护身符免伤")
 		for i in 4:
 			var ev = shift.director.choose(shift)
-			check(ev.size() == 8, "抽取异象")
-			if ev.size() == 8: shift.director.play(ev,shift)
+			check(ev.size() == 11, "抽取异象（含 eid/t0/ttl）")
+			if ev.size() == 11: shift.director.play(ev,shift)
 		shift.director.tick(0.1,shift)
 		check(is_instance_valid(shift.director.double),"替身激活")
 		shift.catch_player(1)
