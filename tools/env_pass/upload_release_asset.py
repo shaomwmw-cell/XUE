@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """github.com 大包 push 被代理阻断时的补充通道：把 APK 作为 GitHub Release asset 上传。"""
+import hashlib
 import json
 import subprocess
 import sys
@@ -9,9 +10,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PUB = ROOT / ".publish" / "XUE"
-APK = ROOT / "Android/Share/1.29.2/NightWard-1.29.2.apk"
+LABEL = sys.argv[1] if len(sys.argv) > 1 else "1.29.2"
+CODE = sys.argv[2] if len(sys.argv) > 2 else "34"
+APK = ROOT / "Android/Share" / LABEL / f"NightWard-{LABEL}.apk"
 REPO = "shaomwmw-cell/XUE"
-TAG = "v1.29.2"
+TAG = "v" + LABEL
 
 
 def cred():
@@ -43,11 +46,12 @@ def main():
     except urllib.error.HTTPError as e:
         if e.code != 404:
             raise
+        data0 = APK.read_bytes()
         rel = api("POST", f"/repos/{REPO}/releases", {
             "tag_name": TAG,
-            "name": "回魂夜 1.29.2（code34）",
-            "body": "中转断线自动重连与席位恢复修订包；蒲公英 Build 8 同步可下载。\n"
-                    "93,425,677 bytes, SHA-256 ef3bdf351f9b8e90d6074d1dd8d9759ccefdc479b9fe8c4dfc4fb9a1f5f7e2a2",
+            "name": f"回魂夜 {LABEL}（code{CODE}）",
+            "body": f"回魂夜 {LABEL} 内测包；蒲公英同步可下载。\n"
+                    f"{len(data0)} bytes, SHA-256 {hashlib.sha256(data0).hexdigest()}",
         })
         print("created release", rel["id"], rel["html_url"])
     data = APK.read_bytes()

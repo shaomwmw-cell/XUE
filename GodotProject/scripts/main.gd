@@ -615,6 +615,11 @@ var ping_delay := 0.0
 var ping_stamp := 0
 var ping_ms := -1
 var changing_in_room := false
+# 1.30 P1-3：房间配置版本。章节或异象频率变化时自增，旧准备一律作废。
+var room_cfg_ver := 0
+var lobby_pace := 1
+var lobby_cfg_hint := ""
+var lobby_pace_btn: Button
 
 func _build_lobby() -> void:
 	lobby_panel = _overlay(menu, "Lobby")
@@ -643,19 +648,33 @@ func _build_lobby() -> void:
 		menu.move_child(character_panel,-1)
 		character_panel.show()
 	)
-	lobby_ch_btn = U.button(b,"",481,470,519,51)
+	lobby_ch_btn = U.button(b,"",481,470,339,51)
 	lobby_ch_btn.pressed.connect(_lobby_toggle_ch)
+	lobby_pace_btn = U.button(b,"",826,470,174,51,false,16)
+	lobby_pace_btn.pressed.connect(_lobby_toggle_pace)
 	lobby_status = U.label(b,"",40,542,415,60,16,U.MUTED)
 	lobby_start = U.button(b,"开始夜班",481,542,304,60,true)
 	lobby_start.pressed.connect(func():
 		if net.is_host:
-			if not lobby_start.disabled: net.start_game()
+			if lobby_start.disabled: return
+			# 开局前逐人核对确认过的配置版本，旧准备不能直接开局。
+			if not _cfg_all_acked():
+				lobby_status.text = "仍有队友未确认新配置，无法开局"
+				return
+			net.start_game()
 		else:
 			ready_for_shift = not ready_for_shift
 			_send_profile()
 	)
 	U.button(b,"离开房间",800,542,200,60).pressed.connect(_leave_room)
 	_set_lobby_ch(0)
+	_update_lobby_pace()
+
+func _update_lobby_pace() -> void:
+	if lobby_pace_btn == null: return
+	var host: bool = net!=null and bool(net.get("active")) and bool(net.get("is_host"))
+	lobby_pace_btn.text = "异象频率 · " + ["仅剧情","标准","密集"][lobby_pace] + ("（点击切换）" if host else "")
+	lobby_pace_btn.disabled = not host
 
 func _kick_member(index: int) -> void:
 	if net.is_host and index > 0 and index < member_ids.size():
@@ -663,13 +682,16 @@ func _kick_member(index: int) -> void:
 
 func _leave_room() -> void:
 	net.close()
+	ready_for_shift = false
+	lobby_cfg_hint = ""
+	profiles.clear()
 	lobby_panel.hide()
 	multiplayer_panel.show()
 
 func _send_profile() -> void:
 	if net == null or not net.active or in_game or loading_busy: return
 	if not net.is_host and not member_ids.has(1): return
-	var data := [nickname.text.strip_edges(), CharacterRoster.current_id(), ready_for_shift, ping_ms]
+	var data := [nickname.text.strip_edges(), CharacterRoster.current_id(), ready_for_shift, ping_ms, room_cfg_ver]
 	profiles[net.my_id] = data
 	net.send_event("profile", JSON.stringify(data))
 	_draw_team()
@@ -677,6 +699,7 @@ func _send_profile() -> void:
 func _draw_team() -> void:
 	if member_ids.is_empty(): return
 	var waiting := 0
+	var stale := 0
 	for i in 4:
 		var slot: Label = lobby_slots[i]
 		kick_buttons[i].visible = net.is_host and i > 0 and i < member_ids.size()
@@ -685,16 +708,23 @@ func _draw_team() -> void:
 			team_stage.dress(i,"")
 			continue
 		var id: int = member_ids[i]
-		var data: Array = profiles.get(id, ["","default",false,-1])
+		var data: Array = profiles.get(id, ["","default",false,-1,0])
+		while data.size() < 5: data.append(0)
+		# 1.30 P1-3：只有确认当前配置版本的准备才算数。
+		var ack: bool = int(data[4]) == room_cfg_ver
+		var prepared: bool = bool(data[2]) and ack
 		var nick: String = data[0] if data[0] != "" else "值班员 %02d" % (i+1)
-		var state := "房主" if id == 1 else ("已准备" if data[2] else "未准备")
-		if id != 1 and not data[2]: waiting += 1
+		var state := "房主" if id == 1 else ("已准备" if prepared else ("待重新准备" if not ack else "未准备"))
+		if id != 1 and not prepared: waiting += 1
+		if id != 1 and not ack: stale += 1
 		var latency := "  %d ms" % int(data[3]) if data[3] >= 0 and id != 1 else ""
 		slot.text = nick + (" · 你" if id == net.my_id else "") + "\n" + state + latency
-		slot.add_theme_color_override("font_color",U.TEAL if id == 1 or data[2] else U.PAPER)
+		slot.add_theme_color_override("font_color",U.TEAL if id == 1 or prepared else U.PAPER)
 		team_stage.dress(i,data[1])
+	if stale == 0: lobby_cfg_hint = ""
 	lobby_status.text = "%d / 4 人    %s" % [member_ids.size(), "等待 %d 人准备" % waiting if waiting else "人员就绪"]
-	lobby_start.disabled = net.is_host and waiting > 0
+	if lobby_cfg_hint != "": lobby_status.text += "\n" + lobby_cfg_hint
+	lobby_start.disabled = net.is_host and (waiting > 0 or stale > 0)
 	lobby_start.text = "开始夜班" if net.is_host else ("取消准备" if ready_for_shift else "准备")
 
 func _room_event(sender: int, kind: String, text: String) -> void:
@@ -705,10 +735,13 @@ func _room_event(sender: int, kind: String, text: String) -> void:
 		room_status.text = "房主已将你移出房间"
 	elif kind == "profile":
 		var data = JSON.parse_string(text)
-		if not data is Array or data.size() != 4: return
+		if not data is Array or data.size() < 4 or data.size() > 6: return
 		if not data[0] is String or not data[1] is String or not data[2] is bool or not data[3] is float: return
 		if CharacterRoster.find(data[1]).is_empty(): return
 		data[0] = data[0].strip_escapes().left(10)
+		while data.size() < 5: data.append(0)
+		# 房主只认与当前配置版本一致的准备，防止旧准备跨配置生效。
+		if int(data[4]) != room_cfg_ver: data[2] = false
 		profiles[sender] = data
 		_draw_team()
 	elif kind == "ping" and net.is_host and text.is_valid_int():
@@ -722,7 +755,38 @@ func _lobby_toggle_ch() -> void:
 	if not (net!=null and bool(net.get("active")) and bool(net.get("is_host"))):return
 	_set_lobby_ch(1 - lobby_ch)
 	net.set("selected_chapter",lobby_ch)
+	_bump_room_cfg("开始章节改为" + ("住院楼" if lobby_ch == 1 else "门诊楼"))
 	net.call("send_cmd","lobby_ch",str(lobby_ch))
+
+func _lobby_toggle_pace() -> void:
+	if not (net!=null and bool(net.get("active")) and bool(net.get("is_host"))):return
+	lobby_pace = (lobby_pace + 1) % 3
+	_bump_room_cfg("异象频率改为" + ["仅剧情","标准","密集"][lobby_pace])
+
+## 房间配置变化：版本自增、清空所有准备、突出变化并广播给全体。
+func _bump_room_cfg(reason: String) -> void:
+	room_cfg_ver += 1
+	ready_for_shift = false
+	lobby_cfg_hint = "配置已更新（" + reason + "）：请重新准备"
+	for id in profiles.keys():
+		var d: Array = profiles[id]
+		while d.size() < 5: d.append(0)
+		d[2] = false
+		d[4] = room_cfg_ver if id == net.my_id else 0
+		profiles[id] = d
+	shift.intensity = lobby_pace
+	_update_lobby_pace()
+	_send_profile()
+	_draw_team()
+	net.call("send_cmd","lobby_cfg","%d/%d/%d/%s" % [room_cfg_ver,lobby_ch,lobby_pace,reason])
+
+## 开局前逐人核对确认过的配置版本。
+func _cfg_all_acked() -> bool:
+	for id in member_ids:
+		if id == 1: continue
+		var d: Array = profiles.get(id, [])
+		if d.size() < 5 or int(d[4]) != room_cfg_ver: return false
+	return true
 
 func _set_lobby_ch(ch: int) -> void:
 	lobby_ch=clampi(ch,0,1)
@@ -748,9 +812,12 @@ func _refresh_lobby(code:String,ids:Array,host:bool)->void:
 	if host:
 		net.selected_chapter = lobby_ch
 		net.send_cmd("lobby_ch",str(lobby_ch))
+		# 新成员或成员变化时补齐当前配置版本，保证全场版本号一致。
+		net.send_cmd("lobby_cfg","%d/%d/%d/%s" % [room_cfg_ver,lobby_ch,lobby_pace,"房间设置"])
 	_draw_team()
 	_send_profile()
 	_set_lobby_ch(lobby_ch)
+	_update_lobby_pace()
 
 func _loading_step(percent:int, text:String)->void:
 	if phone:preload("res://scripts/models.gd").pump_mobile()
@@ -1259,14 +1326,21 @@ func _tick_remote(delta: float) -> void:
 		var n: Node3D = remote_players[id]
 		var t: Dictionary = remote_targets[id]
 		var weight := 1.0 - exp(-15.0 * delta)
+		var prev := n.global_position
 		n.global_position = n.global_position.lerp(t.p, weight)
+		# 角度用最短路径插值，跨 ±180° 不会绕一整圈。
 		n.rotation.y = lerp_angle(n.rotation.y, t.yaw, weight)
 		var lamp := n.get_node("Torch") as SpotLight3D
 		lamp.rotation.x = lerpf(lamp.rotation.x, t.pitch, weight)
 		var actor: CharacterActor = remote_actors.get(id)
 		if actor == null: continue
-		if Time.get_ticks_msec() - int(t.ms) > 350: t.velocity = Vector3.ZERO
-		var v: Vector3 = t.velocity.rotated(Vector3.UP, -n.rotation.y)
+		# 1.30 P1-2：以插值后的实际位移驱动步幅，停包或插值残差都不会原地踏步。
+		var moved: Vector3 = (n.global_position - prev) / maxf(delta, 0.001)
+		moved.y = 0.0
+		if moved.length() < 0.08: moved = Vector3.ZERO
+		elif moved.length() > PlayerController.SPRINT_SPEED * 1.6:
+			moved = moved.normalized() * PlayerController.SPRINT_SPEED * 1.6
+		var v: Vector3 = moved.rotated(Vector3.UP, -float(t.yaw))
 		actor.set_flight(t.airborne, delta)
 		actor.set_motion(not t.airborne and v.length() > 0.12, v.length() / PlayerController.SPRINT_SPEED)
 		actor.set_pose(lamp.rotation.x, t.crouch, Vector2(v.x, v.z), delta)
@@ -1471,6 +1545,25 @@ func _tick_seats() -> void:
 func _net_cmd(cmd: String, arg: String) -> void:
 	if cmd=="lobby_ch":
 		_set_lobby_ch(int(arg))
+	elif cmd=="lobby_cfg":
+		var bits := arg.split("/",true,3)
+		if bits.size() < 3: return
+		var ver := int(bits[0])
+		_set_lobby_ch(int(bits[1]))
+		lobby_pace = clampi(int(bits[2]),0,2)
+		shift.intensity = lobby_pace
+		_update_lobby_pace()
+		if ver != room_cfg_ver:
+			room_cfg_ver = ver
+			ready_for_shift = false
+			lobby_cfg_hint = "配置已更新（" + (bits[3] if bits.size() > 3 else "房间设置改变") + "）：请重新准备"
+			for id in profiles.keys():
+				var d: Array = profiles[id]
+				while d.size() < 5: d.append(0)
+				d[2] = false
+				profiles[id] = d
+			_draw_team()
+			_send_profile()
 
 # 1.15：房主收到队友加入：在游戏中就把当前章节+世界快照发给他（中途加入对齐进度）。
 func _net_peer_join(id: int) -> void:

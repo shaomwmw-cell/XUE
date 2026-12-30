@@ -9,13 +9,14 @@
 - 序章通关后自动经过加载页进入第一章（线索板与时钟延续），无需重开。
 - 夜班状态：手电有电量（开着耗、关着回充、低电抽搐）、奔跑有体力、暗处会心跳加快（暗角+镜头微晃）；线索推进后走廊里会悄悄多出“不对劲”的东西，走近对准可上报。
 
-**内测与后续开发** · [1.28 后续优化与验收计划](设计文档/1.28-roadmap.md) · [下载 1.29.1 修订包](Android/待上传/1.29.1/NightWard-1.29.1.apk)
+**内测与后续开发** · [1.28 后续优化与验收计划](设计文档/1.28-roadmap.md) · [下载 1.30 内测包](Android/待上传/1.30/NightWard-1.30.apk)
 
 ## 仓库里有什么
 
 | 路径 | 说明 |
 |---|---|
 | `GodotProject/` | 主工程：`project.godot`、脚本（`scripts/`）、场景（`scenes/`）与运行资源（`assets/`） |
+| [Android/待上传/1.30/NightWard-1.30.apk](Android/待上传/1.30/NightWard-1.30.apk) | 1.30 P1 内测包（versionCode 35，ARM64，89.1 MiB，`com.nightward.huihunye.share`），含 1.21–1.29 联机/调查/生存玩法、P0 稳定性修复，以及 1.30 第一人称握点适配、队友动作、大厅配置版本与追逐出生点避让 |
 | [Android/待上传/1.29.1/NightWard-1.29.1.apk](Android/待上传/1.29.1/NightWard-1.29.1.apk) | 1.29 修订包（versionCode 33，ARM64，89.1 MiB，`com.nightward.huihunye.share`），含 1.21–1.29 联机/调查/生存玩法、P0 稳定性修复与续玩卡关修复 |
 | [Android/待上传/1.28/NightWard-1.28.apk](Android/待上传/1.28/NightWard-1.28.apk) | 综合内测包（versionCode 31，ARM64，89.1 MiB），包含 1.21 至 1.28 的联机、调查和生存玩法 |
 | `设计文档/` | 游戏设计文档、优化清单、联机方案、安装页文案 |
@@ -53,7 +54,7 @@
 
 - **异地（推荐，跨网络 / 手机流量都行）**：菜单「多人联机 · 合作」→ 房主点「创建异地房间」得 6 位房间号 → 朋友输入房间号点「加入房间」→ 大厅选章节 → 房主「统一开始夜班」。两端都只向外连公网 WebSocket 中转：优先自有轻量云 `ws://47.95.230.23:8790/ws`，连不上自动回退到云端备用 `wss://nightward-relay.app.workbuddy.host/ws?sharecode=KM6CWJUBBQ`；不需要同一 WiFi、不用端口映射或 cpolar。
 - **同一 WiFi / 热点**：仍可「创建直连房间」→ 队友「刷新附近房间」点列表加入（或输入房主 IP）→ 大厅选章节 → 房主「统一开始夜班」。支持 2~4 人。
-- 联机同步：位姿 10Hz（插值）、交互广播重放、中途加入全量快照、跨章跟随过场、惊吓/字幕广播；联机不写单人存档、暂停不冻结世界；房主离开回菜单。1.29.2 起非房主端中转闪断会在 30 秒内自动重连同一房间，复用席位凭据恢复原席位与进度，超时才结束联机；`--net-relay-url=` 可重复指定主/备地址。
+- 联机同步：位姿 10Hz（插值）、交互广播重放、中途加入全量快照、跨章跟随过场、惊吓/字幕广播；联机不写单人存档、暂停不冻结世界；房主离开回菜单。1.29.2 起非房主端中转闪断会在 30 秒内自动重连同一房间，复用席位凭据恢复原席位与进度，超时才结束联机；`--net-relay-url=` 可重复指定主/备地址。1.30 起大厅有房间配置版本：房主改开始章节或异象频率会清空所有人的准备，需按新版本重新准备才能开局。
 - 自己搭中转：`cd tools/net/relay && PORT=8790 node server.js`（零依赖 Node，单端口 HTTP + 手写 WebSocket）；`node selftest.js 127.0.0.1 8790` 协议自测；游戏端用 `--net-relay-url=ws://地址:端口/ws` 或 `user://patch/relay.cfg`（`[relay] url=...`）覆盖默认中转地址。弱网验收：`NW_NETEM_ENABLE=1 NW_LATENCY_MS=150 NW_LOSS_PCT=3 node server.js` + `node netem_selftest.js`，配合 `tools/env_pass/run_net_stress.py` / `run_rejoin_test.py`。
 
 ## 最新内测包
@@ -67,6 +68,7 @@
 - 1.20 内测包：`Android/待上传/1.20/NightWard-1.20.apk`（蒲公英 Build 6 已上传）
 - 1.29.1 修订包：`Android/待上传/1.29.1/NightWard-1.29.1.apk`（code33，修复续玩卡关；`verify_release.py --cold` 全 PASS）
 - 1.29.2 修订包：`Android/待上传/1.29.2/NightWard-1.29.2.apk`（code34，修复异地中转断线后的自动重连与席位恢复；蒲公英 Build 8 https://www.pgyer.com/89e9f2ffbc5bbc5a17c69652d822a665 ）
+- 1.30 P1 内测包：`Android/待上传/1.30/NightWard-1.30.apk`（code35，26 皮肤握点/三档视野适配、队友动作、大厅房间配置版本与追逐出生点避让；蒲公英 Build 9 https://www.pgyer.com/287a4dfd30a4f76017b8717a3cb5dd45 ；GitHub Release v1.30 asset）
 - 自建中转：阿里云轻量 47.95.230.23，`/opt/nightward-relay` + systemd `nightward-relay.service`（PORT=8790），防火墙放行 TCP 8790；部署步骤见 `设计文档/联机方案-WebRTC-P2P打洞.md` §15
 - 1.13 安装链接：https://www.pgyer.com/2650fbfe0005276c41bbcda5c3c4ebc8
 

@@ -61,6 +61,16 @@ var use_elapsed:=1.0
 var arm_lag:=Vector2.ZERO
 var kick:=0.0
 var arm_r: Node3D
+var hand_eye: Camera3D
+# 1.30 P1-1：按皮肤体型/袖口差异配置的握点、手电偏移与伸手幅度。
+var fit_base := Vector3(0.302,-0.242,-0.535)
+var fit_arm := Vector3(0.302,-0.242,-0.535)
+var fit_yaw := 0.26
+var fit_scale := 0.69
+var fit_flash := Vector3(0.035,-0.045,-0.04)
+var fit_reach := 1.0
+var fit_fov_k := 1.0
+var reach_factor := 1.0
 var reach_hand: Node3D
 var fingers: Array[Node3D] = []
 var action_kind := ""
@@ -106,6 +116,7 @@ func _build_body() -> void:
 	var eye := Camera3D.new()
 	eye.fov = 60
 	eye.near = 0.015
+	hand_eye = eye
 	hand_view.add_child(eye)
 	var key := DirectionalLight3D.new()
 	key.rotation_degrees = Vector3(-48, -35, 0)
@@ -278,6 +289,43 @@ const OUTFITS := {
 	"kka_knight":["7b8a9a","4a515b"], "kka_rogue":["126654","6b452d"]
 }
 
+# 1.30 P1-1：按服装风格分组的握点与幅度。yaw 是动态机位的收敛基准（原 0.26）。
+# 写实/恐怖/方块袖管更粗，手臂略外移、手电略后移；动漫/矮个子更靠近镜头中心。
+const HAND_FITS := {
+	"duty":    {"arm": Vector3(0.302,-0.242,-0.535), "yaw": 0.26, "scale": 0.69, "flash": Vector3(0.035,-0.045,-0.040), "reach": 1.00},
+	"real":    {"arm": Vector3(0.318,-0.250,-0.545), "yaw": 0.24, "scale": 0.71, "flash": Vector3(0.038,-0.048,-0.045), "reach": 1.04},
+	"anime":   {"arm": Vector3(0.286,-0.230,-0.520), "yaw": 0.29, "scale": 0.65, "flash": Vector3(0.031,-0.040,-0.036), "reach": 0.92},
+	"horror":  {"arm": Vector3(0.310,-0.252,-0.548), "yaw": 0.25, "scale": 0.70, "flash": Vector3(0.037,-0.048,-0.043), "reach": 1.06},
+	"blocky":  {"arm": Vector3(0.330,-0.262,-0.560), "yaw": 0.22, "scale": 0.74, "flash": Vector3(0.042,-0.052,-0.048), "reach": 1.10},
+	"lowpoly": {"arm": Vector3(0.322,-0.256,-0.552), "yaw": 0.23, "scale": 0.72, "flash": Vector3(0.040,-0.050,-0.046), "reach": 1.08},
+}
+
+## 皮肤切换时应用握点，并同步手持层的视野角，保证 60/74/82 度下相对屏幕位置一致。
+func _apply_hand_fit(id: String) -> void:
+	var e := CharacterRoster.find(id)
+	var style := str(e.get("style", "duty"))
+	var fit: Dictionary = HAND_FITS.get(style, HAND_FITS["duty"])
+	var h: float = clampf(float(e.get("h", 1.78)) / 1.78, 0.72, 1.12)
+	var hs := clampf((h - 0.72) / 0.40, 0.0, 1.0)
+	fit_base = fit["arm"]
+	fit_yaw = float(fit["yaw"])
+	fit_scale = float(fit["scale"]) * lerpf(0.93, 1.04, hs)
+	fit_flash = fit["flash"]
+	fit_reach = float(fit["reach"]) * lerpf(0.90, 1.05, hs)
+	arm_r.scale = Vector3.ONE * fit_scale
+	var fl := world_flashlight()
+	if fl != null: fl.position = fit_flash
+	_sync_hand_fov(camera.fov if camera != null else VS.fov)
+
+## 手持层与主相机同 FOV；握点按 tan(fov/2) 比例缩放，避免宽视野下袖口/手指被裁切或穿进脸。
+func _sync_hand_fov(fov: float) -> void:
+	var f := clampf(fov, 60.0, 82.0)
+	if hand_eye != null: hand_eye.fov = f
+	fit_fov_k = tan(deg_to_rad(f * 0.5)) / tan(deg_to_rad(30.0))
+	fit_arm = fit_base * fit_fov_k
+	# 伸手幅度上限：宽视野 + 大体型叠加时手不会伸进墙里或越出画面。
+	reach_factor = clampf(fit_reach * fit_fov_k, 0.75, 1.45)
+
 func _build_reach_hand(id: String, style: String, skin: Material) -> void:
 	if reach_hand != null: reach_hand.queue_free()
 	fingers.clear()
@@ -319,7 +367,7 @@ func _process(delta: float) -> void:
 	if not reach_hand.visible: return
 	var t := sin(use_elapsed * PI)
 	var grab := action_kind in ["key","door","doc"]
-	reach_hand.position = Vector3(-0.31 + t * 0.19, -0.44 + t * 0.335, -0.24 - t * 0.27)
+	reach_hand.position = Vector3(-0.31 + t * 0.19, -0.44 + t * 0.335, -0.24 - t * 0.27) * reach_factor
 	reach_hand.rotation = Vector3(0.67 - t * 0.34,-0.42,t * (-0.92 if action_kind == "door" else -0.25))
 	for i in fingers.size():
 		var bend := 1.22 if grab else (0.0 if i == 3 else 0.86)
@@ -337,6 +385,7 @@ func _dress_hands(id: String) -> void:
 	var axis := Vector3(PI/2, 0, 0)
 	_fit_grip(id, style, trim)
 	_build_reach_hand(id, style, trim)
+	_apply_hand_fit(id)
 	if style == "blocky":
 		B.box(wrist_detail, Vector3(0.121,0.121,0.110), Vector3(0,0,0.058), B.m("block", Color(colors[0])))
 	elif style == "lowpoly" or id == "rb_security":
@@ -446,6 +495,7 @@ func spawn(pos: Vector3, look_yaw: float) -> void:
 	sprint_blend = 0.0
 	move01 = 0.0
 	camera.fov = VS.fov
+	_sync_hand_fov(camera.fov)
 	# 1.14：每次出生/切章回到满电、满体力、平静。
 	battery=1.0
 	stamina=1.0
@@ -682,6 +732,7 @@ func _physics_process(delta: float) -> void:
 	var sway := tension * tension
 	# 1.18：奔跑时视野轻微拉伸。1.19：固定第一人称机位（不再有第三人称视角）。
 	camera.fov = lerpf(camera.fov, VS.fov + 3.4 * sprint_blend, 1.0 - exp(-6.0 * delta))
+	_sync_hand_fov(camera.fov)
 	camera.position = Vector3(bob_x + sin(now * 1.7) * 0.012 * sway, eye_h + breathe + bob_y + sin(now * 2.3) * 0.006 * sway, 0)
 	camera.rotation = Vector3(pitch + sin(now * 2.1) * 0.006 * sway, yaw, view_roll + sin(now * 1.3) * 0.011 * sway)
 
@@ -700,11 +751,11 @@ func _physics_process(delta: float) -> void:
 	var vp_pitch := clampf(pitch, -1.1, 0.75)
 	# 机位：机身略向内收（0.33→0.26），低头时手电跟着视角下压 72%，转视角有惯性滞后。
 	arm_r.rotation.x = -sw * 0.42 + arm_lag.y * 0.85 + vp_pitch * 0.72 - 0.050 * dip - 0.085 * reach - 0.035 * sprint_blend + 0.018 * land_bounce
-	arm_r.rotation.y = lerp_angle(arm_r.rotation.y, 0.26 + arm_lag.x * 0.9 + 0.03 * sin(bob_phase) * clampf(bob_amp * 40.0, 0.0, 1.0), 1.0 - exp(-14.0 * delta))
+	arm_r.rotation.y = lerp_angle(arm_r.rotation.y, fit_yaw + arm_lag.x * 0.9 + 0.03 * sin(bob_phase) * clampf(bob_amp * 40.0, 0.0, 1.0), 1.0 - exp(-14.0 * delta))
 	arm_r.rotation.z = lerp_angle(arm_r.rotation.z, arm_lag.x * 0.8 - 0.059 * vel_smooth.x - 0.02 * sprint_blend, 1.0 - exp(-8.0 * delta))
-	arm_r.position.x = 0.302 + bob_x * 0.62 - arm_lag.x * 0.21 + 0.012 * sprint_blend
-	arm_r.position.y = lerpf(arm_r.position.y, -0.240 - 0.003 * lift_speed + bob_y * 0.42 + breathe * 0.42 - 0.009 * dip + resting + 0.024 * reach - 0.016 * sprint_blend - 0.014 * land_bounce + 0.004 * step_dip, 1.0 - exp(-13.0 * delta))
-	arm_r.position.z = lerpf(arm_r.position.z, -0.530 - 0.020 * dip - 0.026 * reach - 0.018 * sprint_blend + 0.005 * sin(bob_phase * 2.0) * clampf(bob_amp * 36.0, 0.0, 1.0), 1.0 - exp(-12.0 * delta))
+	arm_r.position.x = fit_arm.x + bob_x * 0.62 * fit_scale - arm_lag.x * 0.21 + 0.012 * sprint_blend
+	arm_r.position.y = lerpf(arm_r.position.y, fit_arm.y + 0.002 - 0.003 * lift_speed + bob_y * 0.42 * fit_scale + breathe * 0.42 - 0.009 * dip + resting + 0.024 * reach - 0.016 * sprint_blend - 0.014 * land_bounce + 0.004 * step_dip, 1.0 - exp(-13.0 * delta))
+	arm_r.position.z = lerpf(arm_r.position.z, fit_arm.z + 0.005 - 0.020 * dip - 0.026 * reach - 0.018 * sprint_blend + 0.005 * sin(bob_phase * 2.0) * clampf(bob_amp * 36.0, 0.0, 1.0), 1.0 - exp(-12.0 * delta))
 
 	# 身体：自定义人物模型跟着步频摆腿（CharacterActor），默认外观仍用程序化裤腿。
 	legs.rotation.y = yaw

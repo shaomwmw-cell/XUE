@@ -55,3 +55,11 @@
 - 双机同屏对照录像：emu_pair.ps1 起第二/第三台 Ward30 实例（5582/5584）；pair_record.py 经线上中转 47.95.230.23 建房/加入，大厅与游戏内各录 90 秒双端 mp4 + 各 11 组对照帧（release/pair/）。大厅房间 479876：双端同房间码、席位 01/02 各标「你」、延迟一致 238ms；游戏内房间 660050：双端同门诊大厅与同一任务链（在导诊台找挂号处钥匙·6米左侧）、时钟差 <1 秒、客端可见共享鬼影、PERF 22/21 行。
 - 三档画质 30 分钟性能长跑：perf_soak.py 三台模拟器并行各跑 30 分钟（流畅 0.72× / 均衡 0.90× / 高清 原生），去重后 311/355/354 个独立 5 秒窗口；平均 fps 29.9/28.8/28.8，avg_ms 33.49/34.95/35.08，p95 均值 34.49/37.84/37.99ms（三档均 <=40ms PASS），draw_calls 911/1002/1003，内存均值 666/730/761MB；30 分钟内无 Fatal signal / FATAL EXCEPTION / SCRIPT ERROR / ANR，偶发长帧（p95 最差 108~145ms）为三模拟器并行时宿主 CPU 争抢。详见 tools/droid/crashfix/release/perf_soak/report.txt。
 - 分发：蒲公英 Build 8 https://www.pgyer.com/89e9f2ffbc5bbc5a17c69652d822a665 （下载页 https://www.pgyer.com/ybblfxb-android）。GitHub `shaomwmw-cell/XUE` main 已含 1.29.2 代码/测试/文档（API 通道）；github.com 对 93MB 大包 git push 持续 502 / SSL EOF，改走 GitHub Release `v1.29.2` asset 上传成功（93,425,677B，https://github.com/shaomwmw-cell/XUE/releases/download/v1.29.2/NightWard-1.29.2.apk ）；仓库 `Android/待上传/1.29.2/` 目录的 APK 本地 commit `4d91193` 保留，待代理恢复 fast-forward 补推。
+
+1.30 · P1 人物、大厅与追逐（2026-12-30）
+- 全量回归 run_regression.py 扩到 16 项：1085 PASS / 0 FAIL（regression_130.log）；新增 lobby_config_test.gd 31、remote_pose_test.gd 18、hunter_spawn_test.gd 38、fp_fit_test.gd 473 PASS；haunt 回归内一次偶发 rc=0xC0000005（dummy 渲染退出泄漏），单独复跑 EXIT=0 且结果一致。
+- P1-1 第一人称：player.gd HAND_FITS 六风格分组 + 身高校准 + _apply_hand_fit/_sync_hand_fov；手持层与主相机同 FOV(60~82)，握点按 tan(fov/2) 缩放，伸手幅度 clamp 0.75~1.45；_physics_process 动态机位改用 fit 基准。26 皮肤 × 3 FOV 参数边界全过（最外握点 x=0.497，最大伸手 1.450），共用五指伸手动作不变。
+- P1-2 队友动作：_tick_remote 保留 lerp_angle 最短路径，改由插值后实际位移驱动步幅（限速 1.6×SPRINT_SPEED）、用目标 yaw 变换速度；character_actor.set_pose 方向按最短角度平滑、look.pitch 平滑，_tick_anim 步频随位移比例且横移略缓、后退倒放。
+- P1-3 大厅：room_cfg_ver/lobby_pace/lobby_cfg_hint + 异象频率按钮；改章或改频率自增版本、清空所有准备、广播 lobby_cfg；profile 第 5 项版本号（兼容旧 4 项），_draw_team 只认同版本准备，_cfg_all_acked 开局前逐人核对；_refresh_lobby 补齐新成员版本。
+- P1-4 追逐：_spawn_point 取 9 米门槛且隔墙优先的多候选最优点（含全部活跃席位），_direction_cue 给 3D 脚步声与停电叠加时的文字方位，rescue_window 提供 14 秒撤离窗口；两人分居两端重复 12 次最差出生距离 11.40 m。
+- 出包：1.30=code35，93,442,061B，SHA-256 df316ba32ad3e16a20d9032cc6f2d5af5628c7110e73e506fdc4a083c303cf08；Android/Share/1.30 与 Android/待上传/1.30 各一份；build_release.py 全链通过（asset manifest 27 脚本/19 旁白/21 音效/5 套 PBR）。

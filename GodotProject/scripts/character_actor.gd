@@ -98,9 +98,15 @@ func set_flight(airborne: bool, delta: float) -> void:
 
 func set_pose(pitch: float, crouch: bool, direction: Vector2, delta: float) -> void:
 	_crouch = move_toward(_crouch, float(crouch), delta * 5.0)
+	# 1.30 P1-2：方向与俯仰都做最短/平滑过渡，10Hz 位姿采样下不抖头、不突然换步向。
 	if direction.length_squared() > 0.01:
-		_direction = direction.normalized()
-	if look != null: look.pitch = clampf(pitch, -0.82, 0.82)
+		var d := direction.normalized()
+		if _direction.length_squared() < 0.001: _direction = d
+		else:
+			var w := clampf(delta * 12.0, 0.0, 1.0)
+			_direction = Vector2.from_angle(lerp_angle(_direction.angle(), d.angle(), w))
+	if look != null:
+		look.pitch = lerpf(float(look.pitch), clampf(pitch, -0.82, 0.82), clampf(delta * 10.0, 0.0, 1.0))
 	var tilt := clampf(pitch, -1.2, 1.2) * 0.20 if not fp_mode else 0.0
 	rotation.x = tilt - _crouch * 0.13
 	scale.y = 1.0 - _crouch * 0.29 - impact * 0.105
@@ -256,7 +262,9 @@ func _tick_anim(delta: float) -> void:
 	if clip != "":
 		var base_speed := 1.0
 		if clip == anim_walk:
+			# 步频跟实际位移比例走；横移时略缓，避免侧移看起来像原地快跑。
 			base_speed = lerpf(0.75, 1.45, clampf((_ratio - 0.3) / 0.4, 0.0, 1.0))
+			base_speed *= lerpf(1.0, 0.84, absf(_direction.x))
 		elif clip == anim_run:
 			base_speed = lerpf(0.85, 1.25, clampf((_ratio - 0.7) / 0.3, 0.0, 1.0))
 		anim.speed_scale = -base_speed if _moving and _direction.y > 0.5 else base_speed

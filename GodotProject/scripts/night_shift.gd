@@ -167,7 +167,7 @@ func resolve(id: int, action: String, value: String) -> void:
 		if peer == id or not position_of(peer).is_finite() or not nearby(id,position_of(peer)+Vector3.UP,2.6): return
 		if status.get(value,"") == "down":
 			status.erase(value)
-			if hunter != null: hunter.repel()
+			if hunter != null: hunter.rescue_window(self)
 			publish("队友已被救起，快离开这里。")
 		elif shield == id and not status.has(value):
 			shield = peer

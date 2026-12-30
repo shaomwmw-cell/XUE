@@ -2,6 +2,8 @@ extends RefCounted
 
 # 追逐只在房主或单人端寻路。0.5 米网格分帧构建，门状态变化只更新附近格点。
 const STEP := 0.5
+# 1.30 P1-4：出生点至少与所有活跃玩家保持这个距离，避免贴脸生成。
+const SPAWN_MIN_DIST := 9.0
 var grid := AStarGrid2D.new()
 var built_rows := 0
 var doors := {}
@@ -22,6 +24,8 @@ var last_state := ""
 var map_refresh := 0.0
 var last_move := Vector3.ZERO
 var moving := false
+var hunt_cue := 0.0
+var last_spawn_dist := 0.0
 
 func setup(w) -> void:
 	world = w
@@ -86,6 +90,68 @@ func nearest(p: Vector3) -> Vector2i:
 				var cell := point+Vector2i(x,y)
 				if grid.is_in_boundsv(cell) and not grid.is_point_solid(cell): return cell
 	return point
+
+## 1.30 P1-4：所有活跃席位的位置（含倒地与躲藏者，避免贴脸复活/生成）。
+func _active_positions(shift) -> Array:
+	var out: Array = []
+	var seats: Array = []
+	for conn in shift.game.remote_targets.keys():
+		var seat: int = int(shift.game.seat_of(int(conn)))
+		if seat > 0 and not seats.has(seat): seats.append(seat)
+	var myself: int = shift.me()
+	if not seats.has(myself): seats.append(myself)
+	for id in seats:
+		var p: Vector3 = shift.position_of(id)
+		if p.is_finite(): out.append(Vector3(p.x, 0, p.z))
+	return out
+
+func _visible_from(point: Vector3, players: Array) -> bool:
+	for p in players:
+		if world._clear_path(point + Vector3.UP * 1.55, p + Vector3.UP * 1.5, "item"): return true
+	return false
+
+## 在若干候选点里挑一个离所有人最远、且尽量隔墙的出生格。
+func _spawn_point(shift) -> Vector3:
+	var players: Array = _active_positions(shift)
+	var preferred := Vector3(8, 0, -5.0) if shift.game.chapter == 0 else Vector3(9, 0, 0)
+	var candidates: Array = [preferred, world.spawn_pos]
+	for c in [[-8, -5], [8, 6], [-8, 6], [0, -10], [0, 10], [12, -10], [-12, 10]]:
+		candidates.append(Vector3(float(c[0]), 0, float(c[1])))
+	var best := Vector3.INF
+	var best_score := -INF
+	for point in candidates:
+		var cell := nearest(point)
+		var pos := Vector3(cell.x * STEP, 0, cell.y * STEP)
+		if not walkable(pos): continue
+		var min_d := 999.0
+		for p in players: min_d = minf(min_d, pos.distance_to(p))
+		# 隔墙（不通视）额外加分：脚步声可辨，但不会一睁眼就贴脸。
+		var score: float = min_d + (0.0 if _visible_from(pos, players) else 4.0)
+		if score > best_score:
+			best_score = score
+			best = pos
+	if not best.is_finite(): return preferred
+	last_spawn_dist = minf(best_score, 999.0)
+	return best
+
+## 出生/追逐时给 3D 定位音效；停电叠加追逐时补文字方位，保证能听声选藏身点。
+func _direction_cue(shift, dark: bool) -> void:
+	if not is_instance_valid(actor): return
+	shift.game.audio.at("sc_step_slow", actor.position + Vector3.UP, 0.75 if dark else 0.5)
+	if not dark: return
+	var p: Vector3 = shift.position_of(last_target if last_target > 0 else shift.me())
+	if not p.is_finite(): p = shift.game.player.global_position
+	var rel: Vector3 = (actor.position - p).rotated(Vector3.UP, -shift.game.player.yaw)
+	var side := "前方" if rel.z < -0.5 else ("身后" if rel.z > 0.5 else ("左侧" if rel.x < 0.0 else "右侧"))
+	shift.game._show_subtitle("停电了：脚步声在" + side + "，往反方向找更衣柜。", 2.2)
+
+## 救援后的撤离窗口：延长静默期并给一次远离方向的提示。
+func rescue_window(shift) -> void:
+	repel()
+	grace = maxf(grace, 14.0)
+	if shift != null and is_instance_valid(actor):
+		shift.game.audio.at("sc_whisper1", actor.position + Vector3.UP, 0.5)
+		shift.game._show_subtitle("她退开了，趁现在沿反方向撤离。", 3.0)
 
 func path_to(destination: Vector3) -> void:
 	goal = destination
@@ -189,19 +255,26 @@ func tick(delta: float,shift) -> void:
 		if grace > 0.0: return
 		if state == "sleep" or state == "retreat":
 			if not (world.flags.has("handover") or world.flags.has("nurse_log") or world.flags.has("circuit")): return
-			var point := Vector3(8,0,-5.0) if shift.game.chapter == 0 else Vector3(9,0,0)
-			if shift.game.player.position.distance_to(point) < 6: point = world.spawn_pos
-			var cell := nearest(point)
-			spawn(Vector3(cell.x*STEP,0,cell.y*STEP))
+			var point := _spawn_point(shift)
+			spawn(point)
 			state = "patrol"
 			search_time = 0
+			hunt_cue = 0.0
 			patrol()
+			# 出生即给一次可辨识的方向提示，玩家能据此挑藏身点。
+			_direction_cue(shift, shift.director != null and shift.director.dark_time > 0.0)
 		search_time -= delta
 		think_time -= delta
 		if think_time <= 0:
 			think_time = 0.24
 			think(shift)
 		advance(minf(delta,0.08),3.62 if state == "chase" else 1.23)
+		# 停电与追逐叠加时仍保留方向提示（3D 脚步声 + 文字方位）。
+		hunt_cue -= delta
+		if state == "chase" and hunt_cue <= 0.0:
+			var dark: bool = shift.director != null and shift.director.dark_time > 0.0
+			hunt_cue = 1.4 if dark else 2.6
+			_direction_cue(shift, dark)
 		report_in -= delta
 		if shift.online() and (report_in <= 0 or last_state != state):
 			report_in = 0.18
