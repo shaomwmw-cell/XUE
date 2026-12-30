@@ -109,3 +109,4 @@
 !/tools/droid/crashfix/emu_pair.ps1
 !/tools/droid/crashfix/pair_record.py
 !/tools/droid/crashfix/perf_soak.py
+!/tools/env_pass/upload_release_asset.py
