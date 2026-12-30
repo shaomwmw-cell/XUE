@@ -102,5 +102,5 @@
 - 回归：新 menu_ambience_test.gd 52 PASS；run_regression.py 扩到 20 项共 1415 PASS / 0 FAIL（regression_134.log），run_net_acc.py PASS。
 - 出包：1.34=code39，93,479,396B，SHA-256 69448e96f0e366a1e2249b7f0e55bcc2359f6702b5c35c0a5db0f0dc18cded0f；Android/Share/1.34 与 Android/待上传/1.34 各一份；build_release.py 全链通过（30 脚本/19 旁白/21 音效/5 套 PBR，asset_manifest 含 menu_ambience.gd）。
 - 手机验收：verify_release.py --code 39 --label 1.34 --cold 14 PASS（1.2 冷装基线 → 覆盖到 code39、两章加载、logcat 干净、进程存活）；1.33(code38) 降级 → 1.34(code39) 覆盖安装 Success、versionCode=39；覆盖后再跑默认验收 14 PASS，logcat 0 崩溃/ANR/SCRIPT ERROR。
-- 分发：蒲公英 Build 13 https://www.pgyer.com/44f49db042d0080111b87ce0827a6671 （下载页 https://www.pgyer.com/ybblfxb-android）；GitHub Release `v1.34` asset 93,479,396B https://github.com/shaomwmw-cell/XUE/releases/download/v1.34/NightWard-1.34.apk 。代码/测试/文档走 API 通道推到 main（待补 commit）。
+- 分发：蒲公英 Build 13 https://www.pgyer.com/44f49db042d0080111b87ce0827a6671 （下载页 https://www.pgyer.com/ybblfxb-android）；GitHub Release `v1.34` asset 93,479,396B https://github.com/shaomwmw-cell/XUE/releases/download/v1.34/NightWard-1.34.apk 。代码/测试/文档走 API 通道推到 main=`4b1dedb`（10 个 blob，NW_MAX_BLOB_MB=80，跳过 93MB APK；本地 commit `92b5d85`，base `b71eae8`）。
 - 后续批次：1.35 逐房间扩建与交互谜题（门诊 8 房 / 住院 9 房，均需单人替代解法）；仍需真机物理指标与动态菜单画面手感确认。
