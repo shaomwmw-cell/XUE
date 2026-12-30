@@ -1832,17 +1832,69 @@ func _world_snapshot()->Dictionary:
 		"time_of_day":watch.time_of_day
 	}
 
+# 1.29 P0-05：临时文件 + 重解析 + 上一份有效备份，避免强退/写一半损坏存档。
+const SAVE_BACKUP := "user://nightward_save.bak"
+const SAVE_TMP := "user://nightward_save.tmp"
+
+func _valid_save_dict(d) -> bool:
+	if not (d is Dictionary): return false
+	var dd: Dictionary = d
+	if int(dd.get("version", 0)) != SAVE_VERSION: return false
+	if not (dd.get("world") is Dictionary): return false
+	if int(dd.get("chapter", -1)) not in [0, 1]: return false
+	if not (dd.get("pos") is Array) or dd["pos"].size() < 2: return false
+	if not (dd.get("journal_entries") is Array): return false
+	return true
+
+func _atomic_save(d: Dictionary) -> bool:
+	var text := JSON.stringify(d)
+	if not _valid_save_dict(JSON.parse_string(text)): return false
+	var tmp := FileAccess.open(SAVE_TMP, FileAccess.WRITE)
+	if tmp == null: return false
+	tmp.store_string(text)
+	tmp.close()
+	# 关闭后重新解析，确认落盘的临时文件完整。
+	var rf := FileAccess.open(SAVE_TMP, FileAccess.READ)
+	if rf == null: return false
+	var reread = JSON.parse_string(rf.get_as_text())
+	rf.close()
+	if not _valid_save_dict(reread): return false
+	# 用上一份有效主存档覆盖备份（只有校验通过才覆盖）。
+	if FileAccess.file_exists(SAVE_PATH):
+		var cur := FileAccess.open(SAVE_PATH, FileAccess.READ)
+		if cur != null:
+			var cur_txt := cur.get_as_text()
+			cur.close()
+			if _valid_save_dict(JSON.parse_string(cur_txt)):
+				var bak := FileAccess.open(SAVE_BACKUP, FileAccess.WRITE)
+				if bak != null:
+					bak.store_string(cur_txt)
+					bak.close()
+	var out := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+	if out == null: return false
+	out.store_string(text)
+	out.close()
+	var vf := FileAccess.open(SAVE_PATH, FileAccess.READ)
+	var ok := vf != null and _valid_save_dict(JSON.parse_string(vf.get_as_text()))
+	if vf != null: vf.close()
+	if not ok and FileAccess.file_exists(SAVE_BACKUP):
+		var bf := FileAccess.open(SAVE_BACKUP, FileAccess.READ)
+		if bf != null:
+			var btxt := bf.get_as_text()
+			bf.close()
+			var restore := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+			if restore != null:
+				restore.store_string(btxt)
+				restore.close()
+	return ok
+
 func _save_now()->void:
 	# 1.15：联机进度不写入单人存档（避免单机「继续夜班」读到联机状态）。
 	if net!=null and bool(net.get("active")):return
 	if shift.blocked():return
 	var d:=_world_snapshot()
 	if d.is_empty():return
-	var f:=FileAccess.open(SAVE_PATH,FileAccess.WRITE)
-	if f==null:return
-	f.store_string(JSON.stringify(d))
-	f.close()
-	has_save=true
+	if _atomic_save(d): has_save=true
 
 func _read_save()->Dictionary:
 	if not FileAccess.file_exists(SAVE_PATH):return {}
@@ -1851,16 +1903,25 @@ func _read_save()->Dictionary:
 	var txt:=f.get_as_text()
 	f.close()
 	var parsed=JSON.parse_string(txt)
-	if parsed is Dictionary:
-		var d:Dictionary=parsed
-		if int(d.get("version",0))==SAVE_VERSION and d.has("world"):
-			return d
+	if _valid_save_dict(parsed): return parsed
+	# 主存档损坏：恢复上一份有效备份并提示。
+	if FileAccess.file_exists(SAVE_BACKUP):
+		var b:=FileAccess.open(SAVE_BACKUP,FileAccess.READ)
+		if b!=null:
+			var btxt:=b.get_as_text(); b.close()
+			var bd=JSON.parse_string(btxt)
+			if _valid_save_dict(bd):
+				var w:=FileAccess.open(SAVE_PATH,FileAccess.WRITE)
+				if w!=null: w.store_string(btxt); w.close()
+				if subtitle!=null: _show_subtitle("存档损坏，已恢复上一次有效备份。",4.5)
+				return bd
 	return {}
 
 func _clear_save()->void:
-	if FileAccess.file_exists(SAVE_PATH):
-		var dir:=DirAccess.open("user://")
-		if dir!=null:dir.remove("nightward_save.json")
+	var dir:=DirAccess.open("user://")
+	if dir!=null:
+		for fn in ["nightward_save.json", "nightward_save.bak", "nightward_save.tmp"]:
+			if FileAccess.file_exists("user://"+fn): dir.remove(fn)
 	has_save=false
 
 func _refresh_continue() -> void:

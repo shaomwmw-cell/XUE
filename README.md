@@ -16,7 +16,7 @@
 | 路径 | 说明 |
 |---|---|
 | `GodotProject/` | 主工程：`project.godot`、脚本（`scripts/`）、场景（`scenes/`）与运行资源（`assets/`） |
-| [Android/待上传/1.28/NightWard-1.28.apk](Android/待上传/1.28/NightWard-1.28.apk) | 综合内测包（versionCode 31，ARM64，89.1 MiB），包含 1.21 至 1.28 的联机、调查和生存玩法 |
+| [Android/待上传/1.28/NightWard-1.28.apk](Android/待上传/1.28/NightWard-1.28.apk) | 综合内测包（versionCode 32，ARM64，89.1 MiB），含 1.21–1.29 联机、调查、生存玩法与 1.29 P0 稳定性修复（稳定席位/12 秒电闸/共享异象/存档备份） |
 | `设计文档/` | 游戏设计文档、优化清单、联机方案、安装页文案 |
 | `tools/droid/` | 出包脚本 `stage.py`、`share_export/build_release.py`、手机工程入口场景与脚本 |
 | `tools/net/relay/` | 异地联机中转服务 `server.js`（零依赖 Node，WebSocket 房间 + 健康检查）与协议自测 `selftest.js` |

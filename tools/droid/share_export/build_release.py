@@ -34,19 +34,30 @@ import make_patch as patch
 
 SRC = DROID / "android_game"
 ANDROID = ROOT / "Android"
-TOOLS = DROID / "sdk/build-tools/35.0.0"
-KEY = DROID / "engine/editor_data/keystores/debug.keystore"
-TEMPLATE = DROID / "android_release.apk"
-CONFIG = DROID / "engine/editor_data/editor_settings-4.3.tres"
+# 1.29 P0-05：工具路径 / 包名 / 签名来源参数化（私钥与密码留在仓库外，默认沿用本机开发配置）。
+def env_path(name: str, default: Path) -> Path:
+	return Path(os.environ.get(name, str(default)))
+
+TOOLS = env_path("NW_BUILD_TOOLS", DROID / "sdk/build-tools/35.0.0")
+KEY = env_path("NW_BUILD_KEY", DROID / "engine/editor_data/keystores/debug.keystore")
+TEMPLATE = env_path("NW_BUILD_TEMPLATE", DROID / "android_release.apk")
+CONFIG = env_path("NW_BUILD_CONFIG", DROID / "engine/editor_data/editor_settings-4.3.tres")
 SIGNER = TOOLS / "lib/apksigner.jar"
-OPTIMIZED = DROID / "crashfix/optimized"
+OPTIMIZED = env_path("NW_BUILD_OPTIMIZED", DROID / "crashfix/optimized")
 DESKTOP = ROOT / "GodotProject"
+PACKAGE = os.environ.get("NW_BUILD_PACKAGE", "com.nightward.huihunye.share")
+KEY_ALIAS = os.environ.get("NW_BUILD_KEY_ALIAS", "androiddebugkey")
+KEY_PASS = os.environ.get("NW_DEBUG_PASS", "android")
+MOBILE_PBR = ["OfficeCeiling001_8K", "Tiles133D_8K", "Terrazzo019L_8K",
+              "worn_tile_floor_8K", "painted_plaster_wall_8K"]
 
 SCRIPT_FILES = [
     "main", "net_session", "loading_screen", "touch_deck", "player",
     "chapter1_world", "chapter2_world", "night_access", "night_rounds",
     "audio_gen", "patrol_hud", "visual_settings", "narration", "horror_fx",
     "anomaly_fx", "character_roster", "character_actor", "character_select",
+    "static_rig", "head_look", "night_calls", "night_shift", "duty_stage",
+    "haunt_director", "shift_console", "ward_equipment", "ward_hunter",
 ]
 
 
@@ -57,6 +68,46 @@ def check(ok, message):
 
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def verify_mobile_assets(src: Path, logdir: Path, code: int, label: str):
+	"""导出前检查移动纹理与导入映射，并输出可核验资源清单（不依赖旧 APK）。"""
+	import json
+	logdir.mkdir(exist_ok=True, parents=True)
+	manifest = {"versionCode": code, "label": label, "package": PACKAGE,
+		"pbr_mobile": {}, "foley": {}, "voice": {}, "scripts": {}}
+	# 源图保留全质量（945MB），移动端压缩由 .import 的 size_limit 决定；这里核验映射存在且上限合规。
+	for name in MOBILE_PBR:
+		folder = src / "assets/pbr" / name
+		check(folder.is_dir(), "Missing mobile PBR dir: " + name)
+		jpgs = sorted(folder.glob("*.jpg"))
+		check(jpgs and all((Path(str(j) + ".import")).is_file() for j in jpgs),
+			"Missing mobile texture import mapping: " + name)
+		entry = {}
+		for j in jpgs:
+			imp = Path(str(j) + ".import")
+			txt = imp.read_text("utf8")
+			m = re.search(r"process/size_limit=(\d+)", txt)
+			check(m is not None, "No size_limit in import: " + str(imp))
+			limit = int(m[1])
+			cap = 1024 if "_color." in j.name.lower() else (512 if "_normal" in j.name.lower() or "_nor_" in j.name.lower() else 256)
+			check(limit <= cap, "Import size_limit too high (%d>%d): %s" % (limit, cap, imp.name))
+			entry[imp.name] = {"size_limit": limit, "sha256": sha(imp)}
+		manifest["pbr_mobile"][name] = entry
+	sc = sorted((src / "assets/foley").glob("sc_*.res")) + sorted((src / "assets/foley").glob("m_musicbox.res"))
+	check(len(sc) >= 21, "Missing lostwave horror SFX .res (need >=21, got %d)" % len(sc))
+	check((src / "assets/foley/extra_heartbeat.res").is_file(), "Missing heartbeat .res")
+	manifest["foley"] = {p.name: sha(p) for p in sc}
+	voices = sorted((src / "assets/voice").glob("*.res"))
+	check(len(voices) >= 19, "Missing narration .res (need >=19, got %d)" % len(voices))
+	manifest["voice"] = {p.name: sha(p) for p in voices}
+	for name in SCRIPT_FILES:
+		q = src / "scripts" / (name + ".gd")
+		check(q.is_file(), "Missing script: " + name)
+		manifest["scripts"][name + ".gd"] = sha(q)
+	(logdir / "asset_manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), "utf8")
+	print("asset manifest:", len(manifest["pbr_mobile"]), "PBR dirs,", len(manifest["foley"]),
+		"sfx,", len(manifest["voice"]), "voices,", len(manifest["scripts"]), "scripts", flush=True)
 
 
 def verify_sync():
@@ -123,7 +174,7 @@ def build(code: int, label: str, version_name: str):
                                 'run/main_scene="res://scenes/menu.tscn"')])
         edit("export_presets.cfg", [
             ('package/unique_name="com.nightward.huihunye"',
-             'package/unique_name="com.nightward.huihunye.share"'),
+             'package/unique_name="' + PACKAGE + '"'),
             ('version/code=1\n', f'version/code={code}\n'),
             ('version/name="0.1.0"', f'version/name="{version_name}"'),
             ('exclude_filter="', 'exclude_filter="scripts/boot.gd,scenes/boot.tscn,patch_server.cfg,'),
@@ -134,6 +185,8 @@ def build(code: int, label: str, version_name: str):
         edit("scripts/net_session.gd", [(net[start:stop],
              f"func _local_version() -> int:\n\treturn {code}\n")])
         (logdir / "share.diff").write_text("".join(diff), "utf8")
+
+        verify_mobile_assets(src, logdir, code, label)
 
         # Mobile-only: shrink the two AI character models (shared with the 1.2 share build).
         for name in ("shroud_figure.glb", "paper_doll_mobile.glb"):
@@ -148,16 +201,16 @@ def build(code: int, label: str, version_name: str):
         check(b"SCRIPT ERROR:" not in export and unsigned.is_file(), "Failed export")
 
         run("align", TOOLS / "zipalign.exe", "-P", 16, 4, unsigned, aligned)
-        run("sign", java, "-jar", SIGNER, "sign", "--ks", KEY, "--ks-key-alias", "androiddebugkey",
+        run("sign", java, "-jar", SIGNER, "sign", "--ks", KEY, "--ks-key-alias", KEY_ALIAS,
             "--ks-pass", "env:NW_DEBUG_PASS", "--key-pass", "env:NW_DEBUG_PASS",
             "--v4-signing-enabled", "false", "--out", apk, aligned,
-            env={**os.environ, "NW_DEBUG_PASS": "android"})
+            env={**os.environ, "NW_DEBUG_PASS": KEY_PASS})
         run("verify", java, "-jar", SIGNER, "verify", "--verbose", "--print-certs", apk)
         run("alignment", TOOLS / "zipalign.exe", "-c", "-P", 16, 4, apk)
         # aapt on Windows rejects non-ASCII absolute archive paths; run it from the ASCII temp dir.
         xml = run("manifest", TOOLS / "aapt.exe", "dump", "xmltree", apk.relative_to(tmp),
                   "AndroidManifest.xml", cwd=tmp)
-        check(b'package="com.nightward.huihunye.share"' in xml, "Wrong Android package")
+        check(b'package="' + PACKAGE.encode() + b'"' in xml, "Wrong Android package")
 
         if code >= 12:
             app_name = re.search(r'^config/name="([^"]+)"', (src / "project.godot").read_text("utf8"), re.M)[1]
