@@ -1079,6 +1079,9 @@ func _process(delta:float)->void:
 	_tick_seats()
 	if in_game and player!=null and player.input_enabled:
 		watch.tick(delta,world)
+	# 1.29 P0-03：合闸倒计时持续显示在所有手机的任务栏（watch.tick 每 0.2s 刷新，此处追加不累积）。
+	if shift.remaining > 0 and watch.objective != null and player != null and player.input_enabled:
+		watch.objective.text += "  ·  合闸倒计时 %ds" % int(ceil(shift.remaining))
 	_tick_state_fx(delta)
 	# 自动保存：游玩中每 2.5s 一次（拿取/阅读时也会立刻存），切后台/暂停时再存一次。
 	if in_game and not loading_busy and player!=null and world!=null and world.staged.is_empty() and not pause_panel.visible:
@@ -1586,6 +1589,16 @@ func _net_members(code:String,ids:Array,host:bool)->void:
 						state_seq += 1
 		if net != null and net.is_host:
 			net.send_event("seat_map", JSON.stringify(_seat_map_payload()))
+			# 1.29 P0-03：人数跨过单/多人分界或操作员离开时清除未完成合闸，并告诉全队原因。
+			if shift.world != null:
+				var seats_now: Array = [1]
+				for c in member_ids:
+					var s: int = seat_of(int(c))
+					if s > 0: seats_now.append(s)
+				if (previous.size() > 1) != (member_ids.size() > 1):
+					shift.reset_breaker("队员人数变化，未完成的合闸已清除，请重新操作。")
+				elif shift.operator != 0 and not seats_now.has(shift.operator):
+					shift.reset_breaker("操作员离开，未完成的合闸已清除。")
 		elif active_now and ids.has(1) and not _rejoin_sent:
 			_rejoin_sent = true
 			net.send_event("rejoin", my_token)

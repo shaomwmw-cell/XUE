@@ -12,6 +12,10 @@ var status := {}
 var first := ""
 var operator := 0
 var remaining := 0.0
+# 1.29 P0-03：房主权威的 12 秒合闸截止时间（ms），避免帧率/插值造成两端规则不一致。
+const BREAKER_SECONDS := 12.0
+var breaker_deadline := 0
+var breaker_team := false
 var finished := false
 var cleared := false
 var shield := 0
@@ -51,6 +55,8 @@ func begin(w) -> void:
 	first = ""
 	operator = 0
 	remaining = 0.0
+	breaker_deadline = 0
+	breaker_team = false
 	shield = 0
 	finished = false
 	status.clear()
@@ -191,24 +197,52 @@ func resolve(id: int, action: String, value: String) -> void:
 	elif unit.unit in ["west","east"]:
 		breaker(id,unit.unit)
 
+func reset_breaker(reason: String = "") -> void:
+	if first.is_empty() and remaining <= 0.0 and breaker_deadline == 0:
+		return
+	first = ""
+	operator = 0
+	remaining = 0.0
+	breaker_deadline = 0
+	breaker_team = false
+	if world != null: world.equipment.refresh(world.flags, first)
+	if not reason.is_empty(): publish(reason)
+
 func breaker(id: int, side: String) -> void:
 	if world.flags.has("circuit"):
 		publish("配电正常，监控已恢复。")
 		return
 	var team: bool = online() and game.member_ids.size() > 1
-	if first.is_empty() or first == side:
+	# 有人倒地时先救援，不进入合闸流程。
+	if team:
+		for key in status.keys():
+			if status[key] == "down" and key != str(id):
+				publish("有队友倒地，先靠近救援，再合闸。")
+				return
+	if first.is_empty():
 		first = side
 		operator = id
-		remaining = 12.0 if team else -1.0
+		breaker_team = team
+		remaining = BREAKER_SECONDS if team else -1.0
+		breaker_deadline = Time.get_ticks_msec() + int(BREAKER_SECONDS * 1000) if team else 0
 		var next := "东路" if side == "west" else "西路"
-		publish("请另一名队员在 12 秒内合上" + next if team else "保险丝已锁定，还需合上" + next)
-	elif team and operator == id:
+		publish(("席位 %d 已合上%s，请另一名队员在 12 秒内合上%s" % [id, "西路" if side == "west" else "东路", next]) if team else ("保险丝已锁定，还需合上" + next))
+		return
+	if first == side:
+		# 同侧重复操作不续时、不重置倒计时。
+		var left := int(ceil(maxf(0.0, float(breaker_deadline - Time.get_ticks_msec()) * 0.001))) if team else 0
+		publish("同一侧已经锁定，请在%s内由另一名队员合上另一侧。" % (str(left) + " 秒" if team else "当前"))
+		return
+	if team and operator == id:
 		publish("另一组闸刀需要队友操作。")
-	else:
-		first = ""
-		remaining = 0
-		world.flags.circuit = true
-		publish("两路合闸。监控台已通电，切换镜头查看保险柜密码。")
+		return
+	first = ""
+	operator = 0
+	remaining = 0.0
+	breaker_deadline = 0
+	breaker_team = false
+	world.flags.circuit = true
+	publish("两路合闸。监控台已通电，切换镜头查看保险柜密码。")
 
 func collect() -> void:
 	if world.flags.has("secret_file"): return
@@ -235,6 +269,7 @@ func unseal() -> void:
 
 func snapshot() -> Dictionary:
 	return {"ch":game.chapter,"seq":game.state_seq,"first":first,"operator":operator,"time":remaining,
+		"deadline":breaker_deadline,"bteam":breaker_team,
 		"power":world.flags.has("circuit"),"file":world.flags.has("secret_file"),"open":world.flags.has("archive_open"),
 		"status":status.duplicate(),"shield":shield,"finished":finished,"intensity":intensity,
 		"hunt":"" if hunter == null else hunter.state,
@@ -255,6 +290,8 @@ func apply(data: Dictionary) -> void:
 	first = data.first
 	operator = int(data.operator)
 	remaining = float(data.time)
+	breaker_deadline = int(data.get("deadline", 0))
+	breaker_team = bool(data.get("bteam", false))
 	intensity = clampi(int(data.intensity),0,2)
 	finished = data.finished
 	status = data.status.duplicate()
@@ -385,7 +422,6 @@ func tick(delta: float) -> void:
 	director.tick(delta,self)
 	hunter.tick(delta,self)
 	if authority() and remaining > 0:
-		remaining -= delta
+		remaining = maxf(0.0, float(breaker_deadline - Time.get_ticks_msec()) * 0.001)
 		if remaining <= 0:
-			first = ""
-			publish("闸刀弹回。两人分别就位后再合闸。")
+			reset_breaker("12 秒超时，闸刀弹回。两人分别就位后再合闸。")
