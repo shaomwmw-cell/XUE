@@ -1180,7 +1180,7 @@ func import_state(d:Dictionary)->void:
 		for id in doors:
 			var op:bool=bool(dd.get(id,false))
 			doors[id]["open"]=op
-			doors[id]["opening"]=false
+			if doors[id].has("opening"): doors[id]["opening"]=false
 			if doors[id].get("leaf",null)!=null:
 				var lf:MeshInstance3D=doors[id]["leaf"]
 				var old=lf.get_meta("swing") if lf.has_meta("swing") else null

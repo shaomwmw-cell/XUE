@@ -1,0 +1,38 @@
+1.29 P0 · 01 主线测试延伸到结算（2026-12-30）
+============================================
+- tools/env_pass/clear_test.gd：序章 10 步 → 加载页 → 住院楼 5 步（nurse_log / ward_key / w307 / duty_key / gate）→ 第一章结算；共 70 PASS / 0 FAIL（clear_test_129.log），全程不写任务标记。
+- 新增校验：每步按 chapter2_world.chapter_goal 校验目标链文本、guide_target 指向下一站、合法站位 BFS 可达（可开启的关门前门洞放行）、准星提示命中、交互后状态改变；结算校验 doc_panel.visible、shift.cleared=true、doc_title「第一章完成」、doc_body 线索统计、chapter=1、in_game、输入冻结、两章线索板累计 12 条。
+- 发现并适配：开门瞬间先弹「后廊铁门 · 已开启」说明页，_on_clear 1.2s 后才覆盖为结算标题，故轮询 doc_title。
+- 仍待补：01 第二项——单人/双人/四人各通关一次（含队友躲藏/倒地救援要求、每端只结算一次、线索无丢失重复）。
+
+02 · 稳定席位与重连恢复（2026-12-30）
+- main.gd：房主固定席位 1、队友 2~4；`seat_by_conn/conn_by_seat/seat_tokens/seat_reserved/seat_departed`，30 秒保留，短期凭据 `rejoin` 校验后定向 `seat_bind`；`_tick_seats` 到期只执行一次 `shift.departed`；`state_seq/last_state_seq` 与 `seq/hunt/haunt` 快照，旧章节/旧序号丢弃；房主离开提示并清除重连入口。
+- night_shift.gd / ward_hunter.gd / haunt_director.gd：成员 id 统一归一化为稳定席位，`me()` 返回席位、`position_of()` 解析连接 id。
+- 验收：`reconnect_test.gd` 19 PASS / 0 FAIL；全量回归 clear_test 70 PASS、night_calls 32 PASS、shift_test 78 PASS、roster 0 FAIL、coop/squad 双人与四人 0 FAIL、中转 selftest 13 PASS。
+
+03 · 多人电闸 12 秒规则（2026-12-30）
+- night_shift.gd：新增 BREAKER_SECONDS / breaker_deadline / breaker_team / reset_breaker；房主权威截止时间，同侧不续时、另一侧须不同队员、同人双闸拒绝、有队友倒地先救援；快照带 deadline/bteam；tick 按截止时间判超时并广播原因。
+- main.gd：成员人数跨界或操作员离席自动 reset_breaker 并告知原因；任务栏持续显示合闸倒计时；begin 重置截止时间。
+- 验收：breaker_test.gd 15 PASS / 0 FAIL（11.9s 成功、12.1s 超时、同侧不续时、同人双闸、单人后加入、操作员离开、倒地先救援、重试）；全量回归 0 失败。
+
+04 · 共享异象编号与落点一致（2026-12-30）
+- main.gd：new haunt_eid / active_haunts；_accept_scare 房主分配 eid/t0、按 eid 去重、迟到者扣减剩余 ttl 丢弃过期事件，保留 played_scares 兼容旧断言；_world_snapshot 带 active_haunts，_net_apply_restore_state 应用未结束异象；跨章清 active_haunts / pending_scares / played_scares。
+- haunt_director.gd：choose 返回 11 字段（含 eid/t0/ttl_ms），play 按 eid 去重、按 t0 只播剩余阶段（shadow 精确 ttl、blackout/echo/double 同相位）。
+- horror_fx.gd：watcher 增加 eid 共享模式，统一落点与消失时刻；背身/隔墙触发个人 sc_step_slow + sc_whisper1 提示，不改共享实体位置。
+- 验收：haunt_test.gd 13 PASS / 0 FAIL；全量回归 clear/night_calls/roster/shift/reconnect/breaker/haunt + coop/squad 均 0 失败。
+
+05 · 存档安全与出包检查（2026-12-30）
+- main.gd：SAVE_TMP / SAVE_BACKUP / _valid_save_dict / _atomic_save；临时文件写入后重解析、旧有效主存档转备份、主文件写后校验并回滚；_read_save 校验版本/关键字段，损坏恢复备份并提示；_clear_save 清三文件。
+- build_release.py：NW_BUILD_TOOLS/KEY/KEY_ALIAS/TEMPLATE/CONFIG/OPTIMIZED/PACKAGE + NW_DEBUG_PASS 参数化；verify_mobile_assets 导出前检查 5 套 8K PBR 移动纹理 .import 的 size_limit（Color≤1024/Normal≤512/其他≤256）、21 恐怖音效 + 19 旁白 + 27 脚本，输出 asset_manifest.json（v32 9385B）。
+- 验收：save_test.gd 15 PASS / 0 FAIL；verify_mobile_assets + verify_sync 通过；全量回归 0 失败。
+
+05（续）· 安卓覆盖安装与 1.29 出包（2026-12-30）
+- 1.29=code32：Android/Share/1.29/NightWard-1.29.apk 93,421,581B sha a9e6de8e…；参数化 build_release.py 全链通过（startup/clear 校验、asset_manifest.json）。
+- verify_release.py 坐标更新：新主菜单「章节选择」(318,580)、章节面板「第一章/住院楼」(780,372)（有存档需双点确认覆盖）；--code 32 --label 1.29 --cold 全 PASS。
+- 覆盖安装：云端标识 com.nightward.huihunye.share.cloud 1.21 全新 → 1.28 覆盖均主循环正常 0 错；分享标识 com.nightward.huihunye.share 1.20 全新 → 1.29 覆盖正常 0 错；两套标识分开记录进度。
+
+01（续）· 单人续玩与双人/四人通关结算（2026-12-30）
+- continue_test.gd 64 PASS / 0 FAIL：单人取 west_key 后写档退出、主菜单继续夜班、恢复钥匙/门/站位/线索、继续走完两章至结算（12 条线索、cleared=true）。
+- settlement_test.gd 双人/四人各 82 PASS / 0 FAIL：按 main._net_interact 由 2/4 个席位分端完成两章 15 步目标链；chapter=done 仅广播一次、客端重复 done 幂等、title+text 判重 12 条、切章无残留待入房/待应用交互、倒地/躲藏席位交互被拒、shift.complete 统一结算清空状态。
+- 修复真实卡关 bug：chapter1_world.import_state 给 _build_doors 的普通门误加 "opening" 键，使 interact 走 access.tick 开启动画分支，而这些门不在 access.gates 中 → 续玩后后廊铁门永远打不开；改为仅对原本带 opening 的门重置，chapter2_world.import_state 同步加固。修复后 clear_test 及全量回归 0 失败。
+- 02（续）· reconnect_states_test.gd 55 PASS / 0 FAIL：倒地/躲藏/持符/追逐/跨章加载五态各断线 5 秒再进，逐端比对 status/shield/hunt/门锁/序号不回退；超时一次转交、凭据作废、旁人可占用。真机异地复测仍待实机。

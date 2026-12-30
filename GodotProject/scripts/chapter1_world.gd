@@ -2053,7 +2053,9 @@ func import_state(d:Dictionary)->void:
 				op=bool(rec)
 				el=1.0 if op else 0.0
 			doors[id]["open"]=op
-			doors[id]["opening"]=false
+			# 1.29 P0-01：只重置本来就是「闸门」的门。_build_doors 的普通门没有 opening 键，
+			# 误加会让 interact 走 access.tick 的开启动画分支，而它们不在 gates 里 → 续玩后永远开不了门。
+			if doors[id].has("opening"): doors[id]["opening"]=false
 			if doors[id].has("elapsed"):doors[id]["elapsed"]=el
 			if doors[id].get("leaf",null)!=null:
 				var lf:MeshInstance3D=doors[id]["leaf"]

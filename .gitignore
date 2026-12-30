@@ -26,9 +26,9 @@
 !/Android/待上传/1.28/
 /Android/待上传/1.28/*
 !/Android/待上传/1.28/NightWard-1.28.apk
-!/Android/待上传/1.29/
-/Android/待上传/1.29/*
-!/Android/待上传/1.29/NightWard-1.29.apk
+!/Android/待上传/1.29.1/
+/Android/待上传/1.29.1/*
+!/Android/待上传/1.29.1/NightWard-1.29.1.apk
 !/tools/
 /tools/*
 !/tools/droid/
@@ -92,3 +92,7 @@
 /GodotProject/assets/pbr/painted_plaster_wall_8K/
 !/设计文档/
 !/文件目录说明.md
+!/tools/env_pass/settlement_test.gd
+!/tools/env_pass/continue_test.gd
+!/tools/env_pass/reconnect_states_test.gd
+!/tools/env_pass/1.29_验证.txt

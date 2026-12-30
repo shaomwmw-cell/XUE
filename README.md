@@ -9,14 +9,15 @@
 - 序章通关后自动经过加载页进入第一章（线索板与时钟延续），无需重开。
 - 夜班状态：手电有电量（开着耗、关着回充、低电抽搐）、奔跑有体力、暗处会心跳加快（暗角+镜头微晃）；线索推进后走廊里会悄悄多出“不对劲”的东西，走近对准可上报。
 
-**内测与后续开发** · [1.28 后续优化与验收计划](设计文档/1.28-roadmap.md) · [下载 1.28 ARM64 内测包](Android/待上传/1.28/NightWard-1.28.apk)
+**内测与后续开发** · [1.28 后续优化与验收计划](设计文档/1.28-roadmap.md) · [下载 1.29.1 修订包](Android/待上传/1.29.1/NightWard-1.29.1.apk)
 
 ## 仓库里有什么
 
 | 路径 | 说明 |
 |---|---|
 | `GodotProject/` | 主工程：`project.godot`、脚本（`scripts/`）、场景（`scenes/`）与运行资源（`assets/`） |
-| [Android/待上传/1.28/NightWard-1.28.apk](Android/待上传/1.28/NightWard-1.28.apk) | 综合内测包（versionCode 32，ARM64，89.1 MiB），含 1.21–1.29 联机、调查、生存玩法与 1.29 P0 稳定性修复（稳定席位/12 秒电闸/共享异象/存档备份） |
+| [Android/待上传/1.29.1/NightWard-1.29.1.apk](Android/待上传/1.29.1/NightWard-1.29.1.apk) | 1.29 修订包（versionCode 33，ARM64，89.1 MiB，`com.nightward.huihunye.share`），含 1.21–1.29 联机/调查/生存玩法、P0 稳定性修复与续玩卡关修复 |
+| [Android/待上传/1.28/NightWard-1.28.apk](Android/待上传/1.28/NightWard-1.28.apk) | 综合内测包（versionCode 31，ARM64，89.1 MiB），包含 1.21 至 1.28 的联机、调查和生存玩法 |
 | `设计文档/` | 游戏设计文档、优化清单、联机方案、安装页文案 |
 | `tools/droid/` | 出包脚本 `stage.py`、`share_export/build_release.py`、手机工程入口场景与脚本 |
 | `tools/net/relay/` | 异地联机中转服务 `server.js`（零依赖 Node，WebSocket 房间 + 健康检查）与协议自测 `selftest.js` |
@@ -63,7 +64,8 @@
 - 1.17 内测包：`Android/待上传/1.17/NightWard-1.17.apk`（蒲公英待上传）
 - 1.18 内测包：`Android/待上传/1.18/NightWard-1.18.apk`（蒲公英待上传）
 - 1.19 内测包：`Android/待上传/1.19/NightWard-1.19.apk`（蒲公英待上传）
-- 1.20 内测包：`Android/待上传/1.20/NightWard-1.20.apk`（蒲公英待上传）
+- 1.20 内测包：`Android/待上传/1.20/NightWard-1.20.apk`（蒲公英 Build 6 已上传）
+- 1.29.1 修订包：`Android/待上传/1.29.1/NightWard-1.29.1.apk`（code33，修复续玩卡关；`verify_release.py --cold` 全 PASS）
 - 自建中转：阿里云轻量 47.95.230.23，`/opt/nightward-relay` + systemd `nightward-relay.service`（PORT=8790），防火墙放行 TCP 8790；部署步骤见 `设计文档/联机方案-WebRTC-P2P打洞.md` §15
 - 1.13 安装链接：https://www.pgyer.com/2650fbfe0005276c41bbcda5c3c4ebc8
 
