@@ -82,11 +82,12 @@ func authority() -> bool:
 	return not online() or game.net.is_host
 
 func me() -> int:
-	return int(game.net.my_id) if online() else 1
+	return game.my_seat_id() if online() else 1
 
 func position_of(id: int) -> Vector3:
 	if id == me(): return game.player.global_position
-	if game.remote_targets.has(id): return game.remote_targets[id].p
+	var conn := int(game.conn_by_seat.get(id, id))
+	if game.remote_targets.has(conn): return game.remote_targets[conn].p
 	return Vector3.INF
 
 func nearby(id: int, p: Vector3, radius: float) -> bool:
@@ -95,7 +96,7 @@ func nearby(id: int, p: Vector3, radius: float) -> bool:
 
 func partner() -> int:
 	var cam: Camera3D = game.player.camera
-	for id in game.remote_targets:
+	for id in game.conn_by_seat.keys():
 		var point := position_of(id) + Vector3.UP * 0.85
 		if not nearby(me(),point,2.2): continue
 		if -cam.global_basis.z.dot((point-cam.global_position).normalized()) > 0.65 and status.get(str(id),"") in ["","down"]:
@@ -233,10 +234,14 @@ func unseal() -> void:
 	game.audio.at("drawer",world.equipment.units.unit_3.pos)
 
 func snapshot() -> Dictionary:
-	return {"ch":game.chapter,"first":first,"operator":operator,"time":remaining,"power":world.flags.has("circuit"),
-		"file":world.flags.has("secret_file"),"open":world.flags.has("archive_open"),"status":status.duplicate(),"shield":shield,"finished":finished,"intensity":intensity}
+	return {"ch":game.chapter,"seq":game.state_seq,"first":first,"operator":operator,"time":remaining,
+		"power":world.flags.has("circuit"),"file":world.flags.has("secret_file"),"open":world.flags.has("archive_open"),
+		"status":status.duplicate(),"shield":shield,"finished":finished,"intensity":intensity,
+		"hunt":"" if hunter == null else hunter.state,
+		"haunt":director != null and director.double != null}
 
 func publish(message: String) -> void:
+	game.state_seq += 1
 	var state := snapshot()
 	state.message = message
 	if online() and game.member_ids.size() > 1: game.net.send_event("shift_state",JSON.stringify(state))
@@ -245,6 +250,8 @@ func publish(message: String) -> void:
 
 func apply(data: Dictionary) -> void:
 	if world == null or int(data.get("ch",-1)) != game.chapter: return
+	if int(data.get("seq", -1)) < game.last_state_seq: return
+	game.last_state_seq = maxi(game.last_state_seq, int(data.get("seq", -1)))
 	first = data.first
 	operator = int(data.operator)
 	remaining = float(data.time)
@@ -271,7 +278,13 @@ func catch_player(id: int) -> void:
 	publish("有人倒下了！靠近队友，瞄准身体进行救援。")
 
 func check_team() -> void:
-	var members: Array = game.member_ids if online() else [me()]
+	var members: Array = []
+	if online():
+		for c in game.member_ids:
+			var seat: int = int(game.seat_of(int(c))) if game.net.is_host else int(c)
+			if seat > 0: members.append(seat)
+	else:
+		members.append(me())
 	if members.is_empty(): return
 	for id in members:
 		if status.get(str(id),"") != "down": return
@@ -359,6 +372,7 @@ func receive(sender: int, kind: String, text: String) -> void:
 	if not data is Array or data.size() < 3 or not data[0] is float or int(data[0]) != game.chapter: return
 	if kind == "shift_haunt": director.play(data,self)
 	if kind == "shift_hunt" and not authority(): hunter.receive(data)
+	# main._net_event 已把连接 id 归一化为稳定席位，此处直接按席位处理。
 	if kind == "shift_use" and authority() and data[1] is String and data[2] is String:
 		resolve(sender,data[1],data[2])
 

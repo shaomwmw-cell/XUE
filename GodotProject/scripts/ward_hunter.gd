@@ -106,7 +106,10 @@ func patrol() -> void:
 		if route.size() > 2: return
 
 func detect(shift) -> int:
-	var ids: Array = shift.game.remote_targets.keys()
+	var ids: Array = []
+	for conn in shift.game.remote_targets.keys():
+		var seat: int = int(shift.game.seat_of(int(conn)))
+		if seat > 0: ids.append(seat)
 	ids.append(shift.me())
 	var closest := INF
 	var target := 0
@@ -118,7 +121,7 @@ func detect(shift) -> int:
 		var d := offset.length()
 		if d > 18.0 or d >= closest: continue
 		var local: bool = id == shift.me()
-		var peer: Dictionary = shift.game.remote_targets.get(id,{})
+		var peer: Dictionary = shift.game.remote_targets.get(int(shift.game.conn_by_seat.get(id, id)),{})
 		var flash: bool = shift.game.player.flash_on if local else peer.flash
 		var crouch: bool = shift.game.player.crouching if local else peer.crouch
 		var speed: float = shift.game.player.move01 * 4.6 if local else peer.velocity.length()

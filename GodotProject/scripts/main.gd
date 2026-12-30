@@ -592,6 +592,18 @@ const DutyStage = preload("res://scripts/duty_stage.gd")
 var solo_stage := DutyStage.new()
 var team_stage := DutyStage.new()
 var member_ids := []
+# 1.29 P0-02：稳定席位与 30 秒重连保留（房主权威）。连接 id 会变，席位与夜班状态不变。
+const SEAT_KEEP_MS := 30000
+var seat_by_conn: Dictionary = {}    # 房主：连接 id -> 席位(1..4)
+var conn_by_seat: Dictionary = {}    # 房主权威 / 客端同步：席位 -> 连接 id
+var seat_tokens: Dictionary = {}     # 房主：席位 -> 短期重连凭据
+var seat_reserved: Dictionary = {}   # 房主：席位 -> 保留到期 ms
+var seat_departed: Dictionary = {}   # 房主：席位 -> 已执行过离席转交（防重复）
+var my_seat := 1
+var my_token := ""
+var state_seq := 0
+var last_state_seq := -1
+var _rejoin_sent := false
 var profiles := {}
 var ready_for_shift := false
 var nickname := LineEdit.new()
@@ -1064,6 +1076,7 @@ func _process(delta:float)->void:
 	if in_game:
 		shift.tick(delta)
 		if not loading_busy and not _net_pending_join.is_empty() and world.staged.is_empty(): _net_after_enter()
+	_tick_seats()
 	if in_game and player!=null and player.input_enabled:
 		watch.tick(delta,world)
 	_tick_state_fx(delta)
@@ -1197,7 +1210,8 @@ func _remove_peer(id: int) -> void:
 
 var pending_interactions:Array[Array]=[]
 func _net_interact(sender:int,p:Vector3,d:Vector3,e:float)->void:
-	if shift.finished or shift.status.has(str(sender)): return
+	var seat := seat_of(sender) if net != null and net.is_host else 1
+	if seat == 0 or shift.finished or shift.status.has(str(seat)): return
 	if loading_busy and not in_game:
 		# 联机时，先加载完的队友可能已经捡取钥匙，待交互表完整后再应用。
 		if pending_interactions.size()<128:pending_interactions.append([sender,p,d,e])
@@ -1228,8 +1242,9 @@ func _net_pose(sender: int, p: Vector3, yaw: float, pitch: float, flash: bool, c
 		velocity.y = 0.0
 	remote_targets[sender] = {"p":p, "yaw":yaw, "pitch":clampf(pitch, -1.25, 1.25),
 		"crouch":crouch, "flash":flash, "airborne":airborne, "velocity":velocity, "ms":now}
-	n.get_node("Torch").visible = flash and not shift.status.has(str(sender))
-	if last.is_empty() and shift.status.has(str(sender)): shift.update_cover()
+	var seat := seat_of(sender) if net != null and net.is_host else 1
+	n.get_node("Torch").visible = flash and not (seat != 0 and shift.status.has(str(seat)))
+	if last.is_empty() and seat != 0 and shift.status.has(str(seat)): shift.update_cover()
 
 func _tick_remote(delta: float) -> void:
 	for id in remote_targets:
@@ -1251,6 +1266,9 @@ func _tick_remote(delta: float) -> void:
 
 func _net_clear_remote() -> void:
 	pending_interactions.clear()
+	_rejoin_sent = false
+	seat_by_conn.clear(); conn_by_seat.clear(); seat_tokens.clear(); seat_reserved.clear(); seat_departed.clear()
+	my_seat = 1; my_token = ""; state_seq = 0; last_state_seq = -1
 	for id in remote_players.keys():
 		var n = remote_players[id]
 		if is_instance_valid(n):n.queue_free()
@@ -1261,8 +1279,30 @@ func _net_clear_remote() -> void:
 	pending_scares.clear()
 
 func _net_event(sender:int,kind:String,text:String)->void:
+	if kind == "rejoin" and net != null and net.is_host:
+		_host_bind_seat(sender, text)
+		return
+	if kind == "seat_bind":
+		var d = JSON.parse_string(text)
+		if d is Dictionary and int(d.get("to", -1)) == int(net.my_id):
+			my_seat = clampi(int(d.get("seat", 1)), 1, 4)
+			my_token = str(d.get("token", ""))
+			last_state_seq = maxi(last_state_seq, int(d.get("seq", -1)))
+			if d.has("map"): _apply_seat_map(d["map"])
+			if int(d.get("ch", -1)) == chapter and not _net_pending_state.is_empty():
+				var st := _net_pending_state
+				_net_pending_state = {}
+				_net_apply_restore_state(st.get("data", {}))
+		return
+	if kind == "seat_map":
+		_apply_seat_map(JSON.parse_string(text))
+		return
 	if kind.begins_with("shift_"):
-		shift.receive(sender,kind,text)
+		if kind == "shift_state" and not text.is_empty():
+			var sd = JSON.parse_string(text)
+			if sd is Dictionary and int(sd.get("seq", -1)) < last_state_seq: return
+			if sd is Dictionary: last_state_seq = int(sd.get("seq", last_state_seq))
+		shift.receive(seat_of(sender) if net != null and net.is_host else sender, kind, text)
 		return
 	if kind in ["profile","ping","pong","dismiss"]:
 		_room_event(sender,kind,text)
@@ -1346,13 +1386,87 @@ func _net_show_done() -> void:
 		player.input_enabled=false
 		player.release_mouse()
 
+func my_seat_id() -> int:
+	return my_seat if net != null and net.active and not net.is_host else 1
+
+func seat_of(conn: int) -> int:
+	if net == null or not net.active or not net.is_host: return conn
+	return int(seat_by_conn.get(conn, 0))
+
+func _seat_map_payload() -> Array:
+	var out: Array = []
+	for s in conn_by_seat:
+		out.append([int(s), int(conn_by_seat[s])])
+	return out
+
+func _apply_seat_map(d) -> void:
+	if not (d is Array or d is Dictionary): return
+	conn_by_seat.clear()
+	if d is Array:
+		for pair in d:
+			if pair is Array and pair.size() >= 2:
+				conn_by_seat[int(pair[0])] = int(pair[1])
+	else:
+		for s in d: conn_by_seat[int(s)] = int(d[s])
+
+func _seat_token(seat: int) -> String:
+	return "%d-%d-%d" % [seat, Time.get_ticks_msec(), absi(hash(str(net.room_code) + "/" + str(seat) + "/" + str(Time.get_ticks_msec())))]
+
+func _host_bind_seat(conn: int, token: String) -> void:
+	if net == null or not net.active or not net.is_host: return
+	var now := Time.get_ticks_msec()
+	var seat := 0
+	if token != "":
+		for s in seat_tokens.keys():
+			if str(seat_tokens[s]) == token and int(seat_reserved.get(s, 0)) > now:
+				seat = int(s); break
+	if seat == 0:
+		conn_by_seat[1] = 1  # 房主固定席位 1
+		for s in range(2, 5):
+			if not conn_by_seat.has(s) and not seat_reserved.has(s):
+				seat = s; break
+	if seat == 0:
+		net.send_event("seat_bind", "")
+		return
+	var old_conn := int(conn_by_seat.get(seat, 0))
+	if old_conn != 0 and old_conn != conn:
+		seat_by_conn.erase(old_conn)
+		_remove_peer(old_conn)
+	seat_by_conn[conn] = seat
+	conn_by_seat[seat] = conn
+	seat_reserved.erase(seat)
+	seat_departed[seat] = false
+	if str(seat_tokens.get(seat, "")) != token or str(seat_tokens.get(seat, "")) == "":
+		seat_tokens[seat] = _seat_token(seat)
+	state_seq += 1
+	var bind := {"to": conn, "seat": seat, "token": str(seat_tokens[seat]), "seq": state_seq, "ch": chapter,
+		"map": _seat_map_payload(), "hunt": "" if shift.hunter == null else shift.hunter.state,
+		"haunt": shift.director != null and shift.director.double != null}
+	net.send_event("seat_bind", JSON.stringify(bind))
+	net.send_event("seat_map", JSON.stringify(_seat_map_payload()))
+	if _net_pending_join.has(conn) or in_game:
+		_net_peer_join(conn)
+
+func _tick_seats() -> void:
+	if net == null or not net.active or not net.is_host: return
+	var now := Time.get_ticks_msec()
+	for seat in seat_reserved.keys():
+		if int(seat_reserved[seat]) <= now:
+			seat_reserved.erase(seat)
+			seat_tokens.erase(seat)
+			if not bool(seat_departed.get(seat, false)):
+				seat_departed[seat] = true
+				shift.departed(int(seat))
+			state_seq += 1
+			net.send_event("seat_map", JSON.stringify(_seat_map_payload()))
+
 func _net_cmd(cmd: String, arg: String) -> void:
 	if cmd=="lobby_ch":
 		_set_lobby_ch(int(arg))
 
 # 1.15：房主收到队友加入：在游戏中就把当前章节+世界快照发给他（中途加入对齐进度）。
 func _net_peer_join(id: int) -> void:
-	if loading_busy:
+	if loading_busy or (net != null and net.is_host and seat_by_conn.get(id, 0) == 0):
 		_net_pending_join[id] = true
 		return
 	if not in_game or world==null or player==null:
@@ -1362,11 +1476,15 @@ func _net_peer_join(id: int) -> void:
 		_net_pending_join[id]=true
 		return
 	snap.erase("pos");snap.erase("yaw");snap.erase("pitch")
+	snap["seq"] = state_seq
 	net.call("send_state_to",id,chapter,snap)
+	_net_pending_join.erase(id)
 
 func _net_state(ch: int, data: Dictionary) -> void:
 	if lobby_panel!=null:lobby_panel.hide()
-	if data.is_empty():return
+	if data.is_empty() or ch != chapter: return
+	var seq := int(data.get("seq", -1))
+	if seq >= 0 and seq < last_state_seq: return
 	if loading_busy:
 		_net_pending_state={"ch":ch,"data":data}
 		return
@@ -1377,6 +1495,9 @@ func _net_state(ch: int, data: Dictionary) -> void:
 
 func _net_apply_restore_state(d: Dictionary) -> void:
 	if world==null or d.is_empty():return
+	var seq := int(d.get("seq", -1))
+	if seq >= 0 and seq < last_state_seq: return
+	if seq >= 0: last_state_seq = seq
 	var je=d.get("journal_entries",[])
 	if je is Array:
 		journal_entries.clear()
@@ -1399,6 +1520,7 @@ func _net_apply_restore_state(d: Dictionary) -> void:
 # 1.15：加载页结束后应用排队的房主快照，并把积压加入者补发一份状态。
 func _net_after_enter() -> void:
 	if net != null and net.active and net.is_host and shift.world != null:
+		state_seq += 1
 		net.send_event("shift_state",JSON.stringify(shift.snapshot()))
 	if not _net_pending_state.is_empty():
 		var st:=_net_pending_state
@@ -1415,6 +1537,7 @@ func _net_after_enter() -> void:
 	var snap:=_world_snapshot()
 	if snap.is_empty():return
 	snap.erase("pos");snap.erase("yaw");snap.erase("pitch")
+	snap["seq"] = state_seq
 	for id in _net_pending_join.keys():
 		net.call("send_state_to",int(id),chapter,snap)
 	_net_pending_join.clear()
@@ -1425,14 +1548,19 @@ func _net_host_left() -> void:
 	if in_game:
 		back_to_menu(false)
 	if lobby_panel!=null:lobby_panel.hide()
-	if room_status!=null:room_status.text="房主已离开，联机结束"
+	if room_status!=null:room_status.text="房主已离开，房间已结束（重连入口已清除）"
 	if room_label!=null:room_label.text="未加入房间"
+	room_start.disabled = true
+	previous_room = ""
+	my_token = ""; my_seat = 1
 	if multiplayer_panel!=null and menu!=null and menu.visible and not settings_panel.visible:
 		multiplayer_panel.show()
 	_refresh_continue()
 
 func _net_members(code:String,ids:Array,host:bool)->void:
+	var active_now:bool = net!=null and bool(net.get("active"))
 	if ids.is_empty():
+		_rejoin_sent = false
 		profiles.clear()
 		member_ids.clear()
 		ping_ms = -1
@@ -1441,12 +1569,26 @@ func _net_members(code:String,ids:Array,host:bool)->void:
 		if changing_in_room:
 			character_panel.hide()
 			changing_in_room = false
-	elif in_game or loading_busy:
+	elif in_game or loading_busy or active_now:
 		var previous := member_ids
 		member_ids = ids.duplicate()
+		var now := Time.get_ticks_msec()
 		for id in previous:
-			if not member_ids.has(id): shift.departed(id)
-	var active_now:bool = net!=null and bool(net.get("active"))
+			if not member_ids.has(id):
+				_remove_peer(id)
+				if net != null and net.is_host:
+					var seat := int(seat_by_conn.get(id, 0))
+					seat_by_conn.erase(id)
+					if seat > 0:
+						conn_by_seat.erase(seat)
+						seat_reserved[seat] = now + SEAT_KEEP_MS
+						seat_departed[seat] = false
+						state_seq += 1
+		if net != null and net.is_host:
+			net.send_event("seat_map", JSON.stringify(_seat_map_payload()))
+		elif active_now and ids.has(1) and not _rejoin_sent:
+			_rejoin_sent = true
+			net.send_event("rejoin", my_token)
 	var relay:bool = active_now and str(net.get("mode"))=="relay"
 	var direct:bool = active_now and str(net.get("mode"))=="direct"
 	var addr:String = str(net.get("direct_addr")) if net!=null else ""

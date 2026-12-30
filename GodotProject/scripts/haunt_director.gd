@@ -20,7 +20,10 @@ func light(level: float) -> void:
 	for lamp in world.room_lamps: world._power(lamp,level)
 
 func choose(shift) -> Array:
-	var ids: Array = shift.game.remote_targets.keys()
+	var ids: Array = []
+	for conn in shift.game.remote_targets.keys():
+		var seat: int = int(shift.game.seat_of(int(conn)))
+		if seat > 0: ids.append(seat)
 	ids.append(shift.me())
 	ids.shuffle()
 	var id := 0
@@ -30,7 +33,8 @@ func choose(shift) -> Array:
 			break
 	if not id: return []
 	var p: Vector3 = shift.position_of(id)
-	var yaw: float = shift.game.player.yaw if id == shift.me() else shift.game.remote_targets[id].yaw
+	var conn: int = int(shift.game.conn_by_seat.get(id, id))
+	var yaw: float = shift.game.player.yaw if id == shift.me() else float(shift.game.remote_targets.get(conn, {}).get("yaw", 0.0))
 	var at := p
 	for a in [0.0,0.65,-0.65,1.57,-1.57,PI]:
 		for dist in [6.5,4.5,2.5]:
