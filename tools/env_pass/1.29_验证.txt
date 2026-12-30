@@ -42,3 +42,16 @@
 - verify_release.py --code 33 --label 1.29.1 --cold 14 PASS；1.29 全新 → 1.29.1 覆盖安装 0 错；全量回归 11 项单进程测试 + coop/squad + 中转 selftest 均 0 失败。
 - 蒲公英 Build 7：https://www.pgyer.com/ed402a76519e1b751c6d59412e97d695（下载页 https://www.pgyer.com/ybblfxb-android）。
 - GitHub main=05ce070：切到 http.sslBackend=openssl 后 git push 成功（schannel 代理 502 / API 93MB blob 422 均绕过）；远端已核验 1.29.1 APK 93,421,581B。
+
+1.29.2 修订与实机验收（2026-12-30）
+- 实测发现的真实缺口：异地中转 WS 意外关闭时，非房主端直接 close() + on_host_left，清掉重连入口、my_token 与席位凭据；P0-02 的 30 秒席位保留/短期 rejoin 凭据在最常见的断线场景完全用不上（修复前客端仅打印 [NET] relay ws closed active=true host=false 后无重连）。
+- 修复 net_session.gd：新增 RECONNECT_SECONDS=30 / RECONNECT_RETRY=1.2、_start_reconnect()（不 close()，保留 active/room_code/凭据，1.2 秒退避重连同一中转）、_tick_relay 前置重连窗口、连接超时改为重试不回退、30 秒超时才 close 并提示、joined 带 rejoined 标记并回调 on_relay_rejoined、close() 清理重连状态；_relay_urls() 支持重复 --net-relay-url= 指定主/备地址（单参数行为不变）。
+- main.gd：绑定 on_relay_rejoined → _net_relay_rejoined() 重置 _rejoin_sent，让 _net_members 立刻重发 rejoin 凭据；房主按 _host_bind_seat 绑回 30 秒保留席位并补发带 seq 的快照。
+- 中转测试工具：server.js 增加 NW_NETEM_ENABLE / NW_LATENCY_MS / NW_JITTER_MS / NW_LOSS_PCT / NW_LOSS_MODE 与 /debug/netem（GET 概览、POST 动态改参与 dropId 定向断链），仅作用于 op:msg 游戏帧，默认完全关闭、线上行为不变；netem_selftest.js 17 PASS，原 selftest.js 13 PASS 不变。
+- 四人 150ms / 3% 丢包压测：run_net_stress.py 四个 headless 端经真实 WebSocket 跑 squad_test.gd 全链 + 60 秒 soak，26 PASS / 0 FAIL；中转 8672 游戏帧、实测丢包 3.10%（目标 3.0%）、平均 130 字节/帧、8403 帧被延迟注入。
+- 断线实测：run_net_drop.py 定向踢非房主连接，修复后日志链为 [NET] relay reconnect start → relay connect(join <code>) → relay joined ... rejoined=true；run_rejoin_test.py 17 PASS / 0 FAIL（房主 8：离席/保留窗口/席位绑定/seq 不回退/凭据/仍在游戏中；客端 9：自动重连窗口/房间号/席位/凭据/seq/未误触发 host_left/成员表/世界有效）；run_fallback_test.py 主地址不可达 → [NET] relay fallback → 备用建房间，FALLBACK_RESULT PASS。
+- 全量回归：run_regression.py 12 项单进程共 525 PASS / 0 FAIL；coop/squad（direct）0 失败；中转 selftest 13 PASS、netem 17 PASS。
+- 出包：1.29.2=code34，93,425,677B，SHA-256 ef3bdf351f9b8e90d6074d1dd8d9759ccefdc479b9fe8c4dfc4fb9a1f5f7e2a2；Android/Share/1.29.2 与 Android/待上传/1.29.2 各一份；verify_release.py --code 34 --label 1.29.2 --cold 14 PASS；1.29.1(code33) → 1.29.2(code34) 覆盖安装 0 错（启动 COLD 正常）。
+- 双机同屏对照录像：emu_pair.ps1 起第二/第三台 Ward30 实例（5582/5584）；pair_record.py 经线上中转 47.95.230.23 建房/加入，大厅与游戏内各录 90 秒双端 mp4 + 各 11 组对照帧（release/pair/）。大厅房间 479876：双端同房间码、席位 01/02 各标「你」、延迟一致 238ms；游戏内房间 660050：双端同门诊大厅与同一任务链（在导诊台找挂号处钥匙·6米左侧）、时钟差 <1 秒、客端可见共享鬼影、PERF 22/21 行。
+- 三档画质 30 分钟性能长跑：见 tools/droid/crashfix/release/perf_soak/report.txt。
+- 分发：蒲公英 Build 8 https://www.pgyer.com/89e9f2ffbc5bbc5a17c69652d822a665 （下载页 https://www.pgyer.com/ybblfxb-android）。

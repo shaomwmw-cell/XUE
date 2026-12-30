@@ -18,6 +18,9 @@ const DEFAULT_RELAY := "ws://47.95.230.23:8790/ws"
 const BACKUP_RELAY := "wss://nightward-relay.app.workbuddy.host/ws?sharecode=KM6CWJUBBQ"
 const RELAY_TIMEOUT := 12.0
 const RELAY_PING := 8.0
+# 1.29.2：异地中转闪断后客端自动重连窗口，与 main.gd 的 SEAT_KEEP_MS 对齐。
+const RECONNECT_SECONDS := 30.0
+const RECONNECT_RETRY := 1.2
 
 var active: bool = false
 var is_host: bool = false
@@ -61,6 +64,12 @@ var _ws_ping: float = 0.0
 var _relay_ids: Array = []
 var _relay_queue: Array = []
 var _relay_idx: int = 0
+# 1.29.2 自动重连状态：不调用 close()，保留 active / room_code 与上层重连凭据。
+var _reconnect_left: float = 0.0
+var _reconnect_wait: float = 0.0
+var _reconnect_code: String = ""
+var _reconnect_url: String = ""
+var on_relay_rejoined: Callable = Callable()
 
 
 static func get_session(tree: SceneTree) -> Node:
@@ -318,15 +327,18 @@ func join_room(code: String) -> void:
 # ---- 1.16 异地联机：WebSocket 中转（房间号 6 位，跨网络） ----
 # 返回按优先级排好的中转地址表：显式覆盖（CLI / cfg）只给一个；否则 [自有服务器, 云端备用]。
 func _relay_urls() -> Array:
+	var out: Array = []
 	var ua := OS.get_cmdline_user_args()
 	for i in ua.size():
 		var a := str(ua[i])
 		if a.begins_with("--net-relay-url="):
 			var u := a.substr(a.find("=") + 1).strip_edges()
-			if u != "": return [u]
+			if u != "": out.append(u)
 		elif a == "--net-relay-url" and i + 1 < ua.size():
 			var u2 := str(ua[i + 1]).strip_edges()
-			if u2 != "": return [u2]
+			if u2 != "": out.append(u2)
+	# 1.29.2：支持重复 --net-relay-url= 指定主/备地址，便于验证回退；单个参数行为不变。
+	if not out.is_empty(): return out
 	var c := ConfigFile.new()
 	if c.load("user://patch/relay.cfg") == OK:
 		var s := str(c.get_value("relay", "url", "")).strip_edges()
@@ -373,23 +385,53 @@ func _relay_open(kind: String, code: String) -> void:
 
 # 连当前候选地址；连接失败/超时后由 _relay_next() 依次回退到备用。
 func _relay_try() -> void:
-	var url := str(_relay_queue[_relay_idx])
+	if _relay_idx >= _relay_queue.size():
+		_msg("中转服务器地址未配置")
+		return
+	_relay_connect(str(_relay_queue[_relay_idx]), RELAY_TIMEOUT, true)
+
+
+func _relay_connect(url: String, timeout_s: float, allow_fallback: bool) -> void:
 	if url == "" or not (url.begins_with("ws://") or url.begins_with("wss://")):
+		if allow_fallback and _relay_next(): return
 		_msg("中转服务器地址未配置")
 		return
 	relay_url = url
 	_ws = WebSocketPeer.new()
 	_ws_sent = false
-	_ws_timeout = RELAY_TIMEOUT
+	_ws_timeout = timeout_s
 	_ws_ping = 0.0
 	var err := _ws.connect_to_url(url)
 	if err != OK:
-		if _relay_next(): return
+		if allow_fallback and _relay_next(): return
 		_msg("无法连接中转服务器（错误 %d）" % err)
 		_ws = null
 		return
-	_msg("正在创建异地房间…" if _ws_want == "create" else "正在连接房间 " + _ws_code + " …")
+	if _reconnect_left > 0.0:
+		_msg("与中转断开，正在重连房间 " + _ws_code + " …")
+	else:
+		_msg("正在创建异地房间…" if _ws_want == "create" else "正在连接房间 " + _ws_code + " …")
 	print("[NET] relay connect ", url, " (", _ws_want, " ", _ws_code, ")")
+
+
+# 1.29.2：非房主在 WS 意外关闭时进入 30 秒自动重连，不 close()、不清房间号与席位凭据。
+func _start_reconnect() -> bool:
+	var u := relay_url
+	if u == "":
+		var us := _relay_urls()
+		if not us.is_empty(): u = str(us[0])
+	if u == "" or room_code == "": return false
+	_reconnect_url = u
+	_reconnect_code = room_code
+	_reconnect_left = RECONNECT_SECONDS
+	_reconnect_wait = 0.4
+	_ws = null
+	_ws_want = "join"
+	_ws_code = room_code
+	_relay_ids = [1]
+	_msg("与中转服务器断开，正在自动重连…（30 秒内保留原席位）")
+	print("[NET] relay reconnect start ", u, " room ", room_code)
+	return true
 
 
 func _relay_next() -> bool:
@@ -414,6 +456,23 @@ func _relay_send(d: Array, to_id: int = 0) -> void:
 
 
 func _tick_relay(dt: float) -> void:
+	if _reconnect_left > 0.0:
+		_reconnect_left -= dt
+		if _reconnect_left <= 0.0:
+			_reconnect_left = 0.0
+			_reconnect_code = ""; _reconnect_url = ""
+			_ws = null
+			var cb2 := on_host_left
+			close()
+			print("[NET] relay reconnect timeout")
+			_msg("重连超时（30 秒），联机结束")
+			if cb2.is_valid(): cb2.call()
+			return
+		_reconnect_wait -= dt
+		if _ws == null and _reconnect_wait <= 0.0:
+			_reconnect_wait = RECONNECT_RETRY
+			_relay_connect(_reconnect_url, 3.0, false)
+			return
 	if _ws == null: return
 	_ws.poll()
 	var st := _ws.get_ready_state()
@@ -421,6 +480,10 @@ func _tick_relay(dt: float) -> void:
 		_ws_timeout -= dt
 		if _ws_timeout <= 0.0:
 			print("[NET] relay connect timeout")
+			if _reconnect_left > 0.0:
+				_ws = null
+				_reconnect_wait = 0.6
+				return
 			if _relay_next(): return
 			close()
 			_msg("连接中转服务器超时，请检查网络后重试")
@@ -445,6 +508,7 @@ func _tick_relay(dt: float) -> void:
 		var was_host := is_host
 		var cb := on_host_left
 		print("[NET] relay ws closed active=", was_active, " host=", was_host)
+		if was_active and not was_host and _start_reconnect(): return
 		if not was_active and _relay_next(): return
 		close()
 		if was_active and not was_host:
@@ -472,14 +536,17 @@ func _on_relay_text(txt: String) -> void:
 		_msg("房间 " + room_code + " 已创建 · 把 6 位房间号发给朋友，异地也能加入")
 		_members()
 	elif op == "joined":
+		var rejoined := _reconnect_left > 0.0
+		_reconnect_left = 0.0; _reconnect_code = ""; _reconnect_url = ""
 		active = true; is_host = false; my_id = int(j.get("id", 2))
 		mode = "relay"; room_code = str(j.get("code", "")); direct_addr = relay_url
 		server_version = -1
 		_relay_ids.clear()
 		for v in j.get("members", []): _relay_ids.append(int(v))
 		_relay_ids.sort()
-		print("[NET] relay joined ", room_code, " as ", my_id)
-		_msg("已加入房间 " + room_code + "（异地中转）")
+		print("[NET] relay joined ", room_code, " as ", my_id, " rejoined=", rejoined)
+		_msg("已重连回房间 " + room_code + "（恢复原席位）" if rejoined else "已加入房间 " + room_code + "（异地中转）")
+		if rejoined and on_relay_rejoined.is_valid(): on_relay_rejoined.call()
 		_members()
 	elif op == "members":
 		_relay_ids.clear()
@@ -545,6 +612,8 @@ func close() -> void:
 		w.close()
 	_relay_ids.clear()
 	direct_ids.clear()
+	_reconnect_left = 0.0; _reconnect_wait = 0.0
+	_reconnect_code = ""; _reconnect_url = ""
 	_relay_queue.clear(); _relay_idx = 0
 	_ws_want = ""; _ws_code = ""; _ws_sent = false
 	var was_active := active

@@ -22,6 +22,28 @@ const DEAD_MS = 75000;             // 超过该时间无 pong 则断开
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const STARTED = Date.now();
 
+// ---- 弱网注入（仅测试用；NW_NETEM_ENABLE 未开启时行为与旧版完全一致）----
+// NW_LATENCY_MS  单程附加延迟；NW_JITTER_MS 抖动上限；NW_LOSS_PCT 游戏数据帧丢弃百分比。
+// NW_LOSS_MODE=drop 直接丢帧（严苛，检验游戏层快照/重传容错）；=retransmit 折算为 2 倍延迟（贴近 TCP 重传）。
+// 只作用于 op:"msg" 的游戏数据帧，created/joined/members/left/err 等控制帧保持可靠。
+const NETEM_ON = process.env.NW_NETEM_ENABLE === '1';
+const NETEM = {
+  latency: NETEM_ON ? parseInt(process.env.NW_LATENCY_MS || '0', 10) : 0,
+  jitter: NETEM_ON ? parseInt(process.env.NW_JITTER_MS || '0', 10) : 0,
+  loss: NETEM_ON ? parseFloat(process.env.NW_LOSS_PCT || '0') : 0,
+  mode: (process.env.NW_LOSS_MODE === 'retransmit') ? 'retransmit' : 'drop',
+};
+const NSTAT = { sent: 0, dropped: 0, delayed: 0, retransmitted: 0, bytes: 0, drops: 0, lastDropAt: 0 };
+const pendingTimers = new Set();
+
+function netemDelay() {
+  const j = NETEM.jitter > 0 ? Math.floor(Math.random() * (NETEM.jitter + 1)) : 0;
+  return Math.max(0, NETEM.latency + j);
+}
+function netemDrop() {
+  return NETEM.loss > 0 && Math.random() * 100 < NETEM.loss;
+}
+
 // code -> { code, peers: Map(id -> Conn), nextId, v, ch, ts }
 const rooms = new Map();
 const conns = new Set();
@@ -51,7 +73,33 @@ function membersOf(room) {
   return Array.from(room.peers.keys()).sort((a, b) => a - b);
 }
 
-function sendText(c, text) {
+function sendText(c, text, netem) {
+  if (c.closed) return;
+  if (netem && NETEM_ON) {
+    NSTAT.sent++;
+    NSTAT.bytes += text.length;
+    if (netemDrop()) {
+      NSTAT.dropped++;
+      if (NETEM.mode === 'retransmit') {
+        NSTAT.retransmitted++;
+        const t = setTimeout(() => writeText(c, text), netemDelay() * 2 + 1);
+        pendingTimers.add(t);
+        return;
+      }
+      return; // drop 模式：直接丢弃该帧
+    }
+    const d = netemDelay();
+    if (d > 0) {
+      NSTAT.delayed++;
+      const t = setTimeout(() => { pendingTimers.delete(t); writeText(c, text); }, d);
+      pendingTimers.add(t);
+      return;
+    }
+  }
+  writeText(c, text);
+}
+
+function writeText(c, text) {
   if (c.closed) return;
   try {
     c.socket.write(encodeFrame(0x1, Buffer.from(text, 'utf8')));
@@ -144,10 +192,10 @@ function handleMessage(c, text) {
     const to = Number(m.to) || 0;
     if (to > 0) {
       const p = room.peers.get(to);
-      if (p && p !== c) sendText(p, out);
+      if (p && p !== c) sendText(p, out, true);
     } else {
       for (const p of room.peers.values()) {
-        if (p !== c) sendText(p, out);
+        if (p !== c) sendText(p, out, true);
       }
     }
     return;
@@ -291,7 +339,7 @@ const server = http.createServer((req, res) => {
   if (path === '/' || path === '/health' || path === '/status') {
     let clients = 0;
     for (const r of rooms.values()) clients += r.peers.size;
-    const body = JSON.stringify({
+    const bodyObj = {
       ok: true,
       service: 'nightward-relay',
       proto: 1,
@@ -299,7 +347,9 @@ const server = http.createServer((req, res) => {
       clients,
       connections: conns.size,
       uptime: Math.round((Date.now() - STARTED) / 1000),
-    });
+    };
+    if (NETEM_ON) { bodyObj.netem = Object.assign({}, NETEM, { stats: Object.assign({}, NSTAT) }); }
+    const body = JSON.stringify(bodyObj);
     res.writeHead(200, {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
@@ -307,6 +357,40 @@ const server = http.createServer((req, res) => {
     });
     res.end(body);
     return;
+  }
+  // 测试专用控制台：只有 NW_NETEM_ENABLE=1 才开放，可动态改弱网参数或注入断链。
+  if (NETEM_ON && path === '/debug/netem') {
+    if (req.method === 'GET') {
+      const overview = [];
+      for (const r of rooms.values()) overview.push({ code: r.code, members: membersOf(r) });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ ok: true, netem: NETEM, stats: NSTAT, rooms: overview }));
+      return;
+    }
+    if (req.method === 'POST') {
+      let raw = '';
+      req.on('data', (d) => { raw += d; });
+      req.on('end', () => {
+        let cfg = {};
+        try { cfg = JSON.parse(raw || '{}'); } catch (e) { cfg = {}; }
+        for (const k of ['latency', 'jitter', 'loss']) {
+          if (Number.isFinite(Number(cfg[k]))) NETEM[k] = Math.max(0, Number(cfg[k]));
+        }
+        if (cfg.mode === 'drop' || cfg.mode === 'retransmit') NETEM.mode = cfg.mode;
+        let dropped = 0;
+        if (cfg.dropAll) {
+          for (const c of Array.from(conns)) { c.destroy(); dropped++; }
+        } else if (cfg.dropId !== undefined) {
+          const id = Number(cfg.dropId);
+          // 只踢非房主：房主仍在、房间不解散，用于验证 30 秒席位保留与凭据重连。
+          for (const c of Array.from(conns)) if (c.id === id && !c.isHost) { c.destroy(); dropped++; }
+        }
+        if (dropped) { NSTAT.drops += dropped; NSTAT.lastDropAt = Date.now(); }
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: true, netem: NETEM, stats: NSTAT, dropped }));
+      });
+      return;
+    }
   }
   res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
   res.end('NightWard relay: connect with WebSocket, or GET /health');

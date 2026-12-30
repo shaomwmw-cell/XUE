@@ -1160,6 +1160,8 @@ func _init_net()->void:
 	net.set("on_state",Callable(self,"_net_state"))
 	net.set("on_cmd",Callable(self,"_net_cmd"))
 	net.set("on_host_left",Callable(self,"_net_host_left"))
+	# 1.29.2：中转闪断自动重连成功后立刻重发席位凭据。
+	net.set("on_relay_rejoined",Callable(self,"_net_relay_rejoined"))
 	var ua:=OS.get_cmdline_user_args()
 	if "--net-host" in ua:
 		net.call("host_room")
@@ -1550,6 +1552,14 @@ func _net_after_enter() -> void:
 	for id in _net_pending_join.keys():
 		net.call("send_state_to",int(id),chapter,snap)
 	_net_pending_join.clear()
+
+func _net_relay_rejoined() -> void:
+	# 1.29.2：WS 自动重连成功，重置一次性标记，让 _net_members 立刻用原 token 发 rejoin；
+	# 房主按 _host_bind_seat 把 30 秒保留的席位绑回来，并补发带 seq 的世界快照。
+	_rejoin_sent = false
+	if room_status != null:
+		room_status.text = "已重连回房间，正在恢复原席位与进度…"
+
 
 func _net_host_left() -> void:
 	_net_clear_remote()

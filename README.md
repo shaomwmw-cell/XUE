@@ -53,8 +53,8 @@
 
 - **异地（推荐，跨网络 / 手机流量都行）**：菜单「多人联机 · 合作」→ 房主点「创建异地房间」得 6 位房间号 → 朋友输入房间号点「加入房间」→ 大厅选章节 → 房主「统一开始夜班」。两端都只向外连公网 WebSocket 中转：优先自有轻量云 `ws://47.95.230.23:8790/ws`，连不上自动回退到云端备用 `wss://nightward-relay.app.workbuddy.host/ws?sharecode=KM6CWJUBBQ`；不需要同一 WiFi、不用端口映射或 cpolar。
 - **同一 WiFi / 热点**：仍可「创建直连房间」→ 队友「刷新附近房间」点列表加入（或输入房主 IP）→ 大厅选章节 → 房主「统一开始夜班」。支持 2~4 人。
-- 联机同步：位姿 10Hz（插值）、交互广播重放、中途加入全量快照、跨章跟随过场、惊吓/字幕广播；联机不写单人存档、暂停不冻结世界；房主离开/中转断开回菜单。
-- 自己搭中转：`cd tools/net/relay && PORT=8790 node server.js`（零依赖 Node，单端口 HTTP + 手写 WebSocket）；`node selftest.js 127.0.0.1 8790` 协议自测；游戏端用 `--net-relay-url=ws://地址:端口/ws` 或 `user://patch/relay.cfg`（`[relay] url=...`）覆盖默认中转地址。
+- 联机同步：位姿 10Hz（插值）、交互广播重放、中途加入全量快照、跨章跟随过场、惊吓/字幕广播；联机不写单人存档、暂停不冻结世界；房主离开回菜单。1.29.2 起非房主端中转闪断会在 30 秒内自动重连同一房间，复用席位凭据恢复原席位与进度，超时才结束联机；`--net-relay-url=` 可重复指定主/备地址。
+- 自己搭中转：`cd tools/net/relay && PORT=8790 node server.js`（零依赖 Node，单端口 HTTP + 手写 WebSocket）；`node selftest.js 127.0.0.1 8790` 协议自测；游戏端用 `--net-relay-url=ws://地址:端口/ws` 或 `user://patch/relay.cfg`（`[relay] url=...`）覆盖默认中转地址。弱网验收：`NW_NETEM_ENABLE=1 NW_LATENCY_MS=150 NW_LOSS_PCT=3 node server.js` + `node netem_selftest.js`，配合 `tools/env_pass/run_net_stress.py` / `run_rejoin_test.py`。
 
 ## 最新内测包
 
@@ -66,6 +66,7 @@
 - 1.19 内测包：`Android/待上传/1.19/NightWard-1.19.apk`（蒲公英待上传）
 - 1.20 内测包：`Android/待上传/1.20/NightWard-1.20.apk`（蒲公英 Build 6 已上传）
 - 1.29.1 修订包：`Android/待上传/1.29.1/NightWard-1.29.1.apk`（code33，修复续玩卡关；`verify_release.py --cold` 全 PASS）
+- 1.29.2 修订包：`Android/待上传/1.29.2/NightWard-1.29.2.apk`（code34，修复异地中转断线后的自动重连与席位恢复；蒲公英 Build 8 https://www.pgyer.com/89e9f2ffbc5bbc5a17c69652d822a665 ）
 - 自建中转：阿里云轻量 47.95.230.23，`/opt/nightward-relay` + systemd `nightward-relay.service`（PORT=8790），防火墙放行 TCP 8790；部署步骤见 `设计文档/联机方案-WebRTC-P2P打洞.md` §15
 - 1.13 安装链接：https://www.pgyer.com/2650fbfe0005276c41bbcda5c3c4ebc8
 

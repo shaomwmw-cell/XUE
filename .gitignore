@@ -29,6 +29,9 @@
 !/Android/待上传/1.29.1/
 /Android/待上传/1.29.1/*
 !/Android/待上传/1.29.1/NightWard-1.29.1.apk
+!/Android/待上传/1.29.2/
+/Android/待上传/1.29.2/*
+!/Android/待上传/1.29.2/NightWard-1.29.2.apk
 !/tools/
 /tools/*
 !/tools/droid/
@@ -96,3 +99,13 @@
 !/tools/env_pass/continue_test.gd
 !/tools/env_pass/reconnect_states_test.gd
 !/tools/env_pass/1.29_验证.txt
+!/tools/net/relay/netem_selftest.js
+!/tools/env_pass/relay_rejoin_test.gd
+!/tools/env_pass/run_net_stress.py
+!/tools/env_pass/run_net_drop.py
+!/tools/env_pass/run_rejoin_test.py
+!/tools/env_pass/run_fallback_test.py
+!/tools/env_pass/run_regression.py
+!/tools/droid/crashfix/emu_pair.ps1
+!/tools/droid/crashfix/pair_record.py
+!/tools/droid/crashfix/perf_soak.py

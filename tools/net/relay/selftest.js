@@ -8,8 +8,10 @@ const HOST = process.argv[2] || '127.0.0.1';
 const PORT = parseInt(process.argv[3] || '8790', 10);
 
 class WS {
-  constructor() {
-    this.sock = net.connect(PORT, HOST);
+  constructor(host, port) {
+    this.host = host || HOST;
+    this.port = port || PORT;
+    this.sock = net.connect(this.port, this.host);
     this.buf = Buffer.alloc(0);
     this.open = false;
     this.msgs = [];
@@ -31,7 +33,7 @@ class WS {
   handshake() {
     const key = crypto.randomBytes(16).toString('base64');
     this.sock.write(
-      'GET /ws HTTP/1.1\r\nHost: ' + HOST + ':' + PORT + '\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
+      'GET /ws HTTP/1.1\r\nHost: ' + this.host + ':' + this.port + '\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
       'Sec-WebSocket-Key: ' + key + '\r\nSec-WebSocket-Version: 13\r\n\r\n');
   }
   parse() {
@@ -147,4 +149,5 @@ async function main() {
   process.exit(fails > 0 ? 1 : 0);
 }
 
-main().catch((e) => { console.error('ERROR', e); process.exit(1); });
+if (require.main === module) main().catch((e) => { console.error('ERROR', e); process.exit(1); });
+module.exports = { WS, ck, sleep, opened, getFails: () => fails };
