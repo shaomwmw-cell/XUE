@@ -82,5 +82,5 @@
 - 回归：新 p2_case_test.gd 171 PASS（确定性、唯一可解、三局变化、房主下发/重连答案不变、互斥规则、出口保护、破绽有界）；run_regression.py 扩到 18 项共 1306 PASS / 0 FAIL（regression_132.log），clear 70 / continue 64 / settlement2·4 各 82 / shift 78 / haunt 13 均保持；run_net_acc.py PASS。
 - 出包：1.32=code37，94,834,856B，SHA-256 dcc8776afd8b99538402585f64ca4710824e751e60164226ac71fb6f3437b031；Android/Share/1.32 与 Android/待上传/1.32 各一份；build_release.py 全链通过（28 脚本/19 旁白/21 音效/5 套 PBR，asset_manifest 含 night_case.gd）。
 - 手机验收：verify_release.py --code 37 --label 1.32 --cold 14 PASS（1.2 冷装基线 → 覆盖到 code37、两章加载、logcat 干净、进程存活）；1.31(code36) 降级 → 1.32(code37) 覆盖安装 Success、versionCode=37；覆盖后再跑默认验收主循环与两章加载正常，0 崩溃/ANR/SCRIPT ERROR。
-- 分发：蒲公英 Build 11 https://www.pgyer.com/2339fe0ea3cf34b63ea5588261fd5b6a （下载页 https://www.pgyer.com/ybblfxb-android）。
+- 分发：蒲公英 Build 11 https://www.pgyer.com/2339fe0ea3cf34b63ea5588261fd5b6a （下载页 https://www.pgyer.com/ybblfxb-android）；GitHub Release v1.32 asset 94,834,856B https://github.com/shaomwmw-cell/XUE/releases/download/v1.32/NightWard-1.32.apk 。代码/测试/文档走 API 通道推到 main=ab75a6a（13 个 blob，跳过 94MB APK）。
 - 仍需真机：三档机型 30 分钟发热/耗电/温度、跨 Wi-Fi 与移动网络 10 次断网 5 秒恢复、真机机型与系统组合的日志归档；动态线索与监控破绽在新包内由回归断言覆盖，真机画面手感待手持确认。
