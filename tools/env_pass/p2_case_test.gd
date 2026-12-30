@@ -28,6 +28,7 @@ func make_script(src: String) -> GDScript:
 func run() -> void:
 	Case = load("res://scripts/night_case.gd")
 	var NC := load("res://scripts/night_case.gd")
+	var SP := load("res://scripts/scare_pool.gd")
 
 	# ---------- A. 确定性与池结构 ----------
 	var seen_codes: Dictionary = {}
@@ -42,11 +43,15 @@ func run() -> void:
 			ck(c.clues.size() == 2, "两章各两条交叉线索 seed=%d ch=%d" % [seed, ch])
 			ck(int(c.glitch) >= 1 and int(c.glitch) <= 2, "监控破绽人数有界 seed=%d ch=%d" % [seed, ch])
 			var counts: Dictionary = {}
-			for e in c.pool: counts[e] = int(counts.get(e, 0)) + 1
-			ck(c.pool.size() == 12 and counts.size() == 4 and \
-				int(counts.get("echo", 0)) == 3 and int(counts.get("shadow", 0)) == 3 and \
-				int(counts.get("blackout", 0)) == 3 and int(counts.get("double", 0)) == 3,
-				"事件池 12 项 / 四种各三次 seed=%d ch=%d" % [seed, ch])
+			var distinct: Dictionary = {}
+			for e in c.pool:
+				var k: String = SP.kind_of(str(e))
+				counts[k] = int(counts.get(k, 0)) + 1
+				distinct[str(e)] = true
+			ck(c.pool.size() == 96 and distinct.size() == 96 and counts.size() == 4 and \
+				int(counts.get("echo", 0)) == 24 and int(counts.get("shadow", 0)) == 24 and \
+				int(counts.get("blackout", 0)) == 24 and int(counts.get("double", 0)) == 24,
+				"事件池 96 项 / 四类各 24 变体无重复 seed=%d ch=%d" % [seed, ch])
 			seen_codes[c.code] = true
 			seen_pools[str(c.pool)] = true
 			seen_texts[c.first_text + c.second_text] = true

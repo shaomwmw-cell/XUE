@@ -11,6 +11,7 @@ class_name NightCase
 # 两处线索可顺序查找，多人可分头核对，监控两路镜头只作交叉验证。
 
 const EVENT_TYPES := ["echo", "shadow", "blackout", "double"]
+const ScarePool = preload("res://scripts/scare_pool.gd")
 
 const REG_LEADS := [
 	"收费处留存联压在玻璃板下，当日第 %02d 号挂号的底联没有撕走。红章盖在「复核」栏，笔迹和你的工牌一样。\n\n背面用铅笔补了一行：「封条前两位，按挂号号抄。」",
@@ -47,12 +48,10 @@ static func _shuffled(arr: Array, rng: RandomNumberGenerator) -> Array:
 	return out
 
 
-static func _pool(rng: RandomNumberGenerator) -> Array:
-	# 三轮洗牌串接：每种事件恰好三次，顺序由种子决定，连续三局必有变化且可复现。
-	var out: Array = []
-	for _round in 3:
-		out.append_array(_shuffled(EVENT_TYPES, rng))
-	return out
+static func _pool(seed: int, ch: int) -> Array:
+	# 1.33：96 条参数化事件池，按阶段分桶洗牌（铺垫 → 加剧 → 实体变化）。
+	# 顺序仍由种子决定，连续三局必有变化且可复现，各端用 spec(id) 查同一份参数。
+	return ScarePool.make(seed, ch)
 
 
 static func make(seed: int, ch: int) -> Dictionary:
@@ -67,7 +66,7 @@ static func make(seed: int, ch: int) -> Dictionary:
 	var first_text: String = reg % pair
 	var second_text: String = bag % [serial, last] if ch == 0 else bag % last
 	var glitch: int = rng.randi_range(1, 2)
-	var pool: Array = _pool(rng)
+	var pool: Array = _pool(int(seed), int(ch))
 	var first_id: String = "case_register" if ch == 0 else "case_bed"
 	var second_id: String = "case_bag" if ch == 0 else "case_handover"
 	return {

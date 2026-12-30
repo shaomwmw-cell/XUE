@@ -88,10 +88,20 @@ func run() -> void:
 		check(hunter.detect(shift) == 1,"近身感知")
 		hunter.think(shift)
 		check(shift.shield == 0 and not shift.blocked(),"护身符免伤")
+		var ev: Array = []
 		for i in 4:
-			var ev = shift.director.choose(shift)
+			ev = shift.director.choose(shift)
 			check(ev.size() == 11, "抽取异象（含 eid/t0/ttl）")
 			if ev.size() == 11: shift.director.play(ev,shift)
+		# 1.33：96 项种子池按阶段洗牌，不保证前 4 次抽到替身；
+		# 显式补一次 double 事件验证替身分支（旧裸类型名仍兼容）。
+		if not is_instance_valid(shift.director.double) and ev.size() == 11:
+			var dv: Array = ev.duplicate()
+			dv[1] = "double"
+			dv[8] = 100000 + Time.get_ticks_msec()
+			dv[9] = Time.get_ticks_msec()
+			dv[10] = 12000
+			shift.director.play(dv,shift)
 		shift.director.tick(0.1,shift)
 		check(is_instance_valid(shift.director.double),"替身激活")
 		shift.catch_player(1)

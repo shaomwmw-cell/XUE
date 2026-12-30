@@ -1,5 +1,7 @@
 extends RefCounted
 
+const ScarePool = preload("res://scripts/scare_pool.gd")
+
 # 房主抽取事件和目标。替身沿一段确认畅通的路接近，再转身引路。
 var timer := 26.0
 var deck: Array = []
@@ -26,6 +28,9 @@ var cooldowns: Dictionary = {}
 var event_log: Array = []
 var last_event := ""
 var last_at := 0
+# 1.33：变体参数与渐进阶段。double_ttl 让替身按 spec 的持续时间退场。
+var double_ttl := 12.0
+var stage := 0
 
 func set_pool(p: Array, g: int) -> void:
 	pool = p.duplicate()
@@ -36,6 +41,8 @@ func set_pool(p: Array, g: int) -> void:
 	last_event = ""
 	last_at = 0
 	deck.clear()
+	double_ttl = 12.0
+	stage = 0
 
 func dispose() -> void:
 	if is_instance_valid(double): double.queue_free()
@@ -54,17 +61,19 @@ func _near_exit(p: Vector3, shift) -> bool:
 	return false
 
 func _allowed(event: String, shift) -> bool:
+	# 1.33：event 可以是 96 条变体 id 或旧裸类型名，统一按 spec.kind 分组判定。
+	var kind: String = ScarePool.kind_of(event)
 	var now: int = Time.get_ticks_msec()
-	if event == last_event: return false
-	if int(cooldowns.get(event, 0)) > now: return false
+	if kind == last_event: return false
+	if int(cooldowns.get(kind, 0)) > now: return false
 	# 停电 / 替身 / 追逐 / 12 秒合闸窗口互斥，避免叠加成不可辨识或打断规则。
 	var dl = shift.get("breaker_deadline")
 	var deadline: int = int(dl) if dl != null else 0
 	var hunter = shift.get("hunter")
 	var chasing: bool = hunter != null and str(hunter.get("state")) != "sleep"
-	if event == "blackout" and (dark_time > 0 or deadline > 0): return false
-	if event == "double" and is_instance_valid(double): return false
-	if event in ["blackout", "double"] and chasing: return false
+	if kind == "blackout" and (dark_time > 0 or deadline > 0): return false
+	if kind == "double" and is_instance_valid(double): return false
+	if kind in ["blackout", "double"] and chasing: return false
 	return true
 
 func _next_event() -> String:
@@ -79,7 +88,7 @@ func _event_ready(shift) -> bool:
 	var now: int = Time.get_ticks_msec()
 	if last_at > 0 and now - last_at < int(MIN_GAP * 1000.0): return false
 	if pool.is_empty(): return false
-	return _allowed(str(pool[pool_i]), shift)
+	return _allowed(ScarePool.kind_of(str(pool[pool_i])), shift)
 
 func light(level: float) -> void:
 	for lamp in world.room_lamps: world._power(lamp,level)
@@ -100,10 +109,13 @@ func choose(shift) -> Array:
 	var p: Vector3 = shift.position_of(id)
 	var conn: int = int(shift.game.conn_by_seat.get(id, id))
 	var yaw: float = shift.game.player.yaw if id == shift.me() else float(shift.game.remote_targets.get(conn, {}).get("yaw", 0.0))
+	# 1.33：预览当前池条目的参数（不消耗），落点偏好与灯闪按变体调整。
+	var preview: String = str(pool[pool_i]) if not pool.is_empty() else ""
+	var sp: Dictionary = ScarePool.spec(preview)
 	var at := p
 	for a in [0.0,0.65,-0.65,1.57,-1.57,PI]:
-		for dist in [6.5,4.5,2.5]:
-			var spot: Vector3 = p + Vector3.FORWARD.rotated(Vector3.UP,yaw+a) * dist
+		for dist in _distances(sp):
+			var spot: Vector3 = p + Vector3.FORWARD.rotated(Vector3.UP,yaw+a) * float(dist)
 			spot.y = 0
 			if clear_floor(p,spot) and not _near_exit(spot, shift):
 				at = spot
@@ -113,16 +125,29 @@ func choose(shift) -> Array:
 	# 1.32 P2：随机事件落点离唯一出口至少 EXIT_KEEP，不挡通关门。
 	if _near_exit(at, shift): return []
 	var event: String = _next_event()
-	cooldowns[event] = Time.get_ticks_msec() + int(float(COOLDOWN.get(event, 30.0)) * 1000.0)
-	last_event = event
+	if sp.is_empty(): sp = ScarePool.spec(event)
+	var kind: String = str(sp.get("kind", event))
+	cooldowns[kind] = Time.get_ticks_msec() + int(float(COOLDOWN.get(kind, 30.0)) * 1000.0)
+	last_event = kind
 	last_at = Time.get_ticks_msec()
 	event_log.append(event)
+	stage = ScarePool.stage_by_count(event_log.size())
 	var skin: String = shift.game.player.char_id
 	if not shift.game.remote_actors.is_empty():
 		skin = shift.game.remote_actors.values().pick_random().char_id
 	host_seq += 1
-	var ttl_ms: int = int({"shadow": 9000, "blackout": 4600, "echo": 5000, "double": 12000}.get(event, 8000))
+	var ttl_ms: int = int(float(sp.get("ttl", 8.0)) * 1000.0)
+	# 1.33：data[1] 由裸类型名升级为变体 id（旧裸类型名仍兼容）；
+	# 各端用 ScarePool.spec(id) 查同一份参数，字段数保持 11 不变，联机协议不扩容。
 	return [shift.game.chapter,event,id,at.x,at.z,skin,p.x,p.z,host_seq,Time.get_ticks_msec(),ttl_ms]
+
+func _distances(sp: Dictionary) -> Array:
+	var out: Array = [6.5,4.5,2.5]
+	if sp.is_empty(): return out
+	var d: float = float(sp.get("dist", 6.5))
+	out.erase(d)
+	out.push_front(d)
+	return out
 
 func clear_floor(a: Vector3,b: Vector3) -> bool:
 	for i in range(1,21):
@@ -141,7 +166,11 @@ func play(data: Array, shift) -> void:
 	var remain: float = maxf(0.0, float(ttl_ms - (Time.get_ticks_msec() - t0)) * 0.001) if t0 > 0 else float(ttl_ms) * 0.001
 	if remain <= 0.3: return
 	var at := Vector3(data[3],0,data[4])
-	match data[1]:
+	# 1.33：变体参数由 id 纯查表得到，房主与所有端、重连与迟到加入完全一致。
+	var variant: String = str(data[1])
+	var sp: Dictionary = ScarePool.spec(variant)
+	var kind: String = ScarePool.kind_of(variant)
+	match kind:
 		"blackout":
 			dark_time = maxf(0.4, remain)
 			light(0.04)
@@ -155,6 +184,7 @@ func play(data: Array, shift) -> void:
 			world.horror.behind_local(shift.game.player.camera)
 			world.horror_flicker(at + Vector3.UP*3,minf(1.9, remain),false)
 		"double":
+			double_ttl = float(sp.get("ttl", 12.0))
 			if is_instance_valid(double): double.queue_free()
 			double = CharacterActor.new()
 			world.horror.root.add_child(double)
@@ -166,10 +196,38 @@ func play(data: Array, shift) -> void:
 			double.position = at
 			double.set_motion(true,0.45)
 			origin = at
-			age = maxf(0.0, 12.0 - remain)
+			age = maxf(0.0, double_ttl - remain)
 			subject = int(data[2])
 			backup = Vector3(data[6],0,data[7])
-			fading = age > 6.0
+			fading = age > double_ttl * 0.5
+	_ambient_fx(sp, at, shift)
+
+func _ambient_fx(sp: Dictionary, at: Vector3, shift) -> void:
+	# 渐进环境变化：全部复用现有 horror_fx / world 接口；桩缺方法时安静跳过。
+	if sp.is_empty(): return
+	var hx = world.get("horror")
+	var a = shift.game.get("audio")
+	var cam = shift.game.player.get("camera") if shift.game.get("player") != null else null
+	if a != null and a.has_method("at") and str(sp.get("cue", "")) != "":
+		a.at(str(sp.cue), at + Vector3.UP*1.6)
+	var text: String = str(sp.get("text", ""))
+	if text != "" and shift.game.has_method("_show_subtitle"):
+		shift.game._show_subtitle(text)
+	var flick: float = float(sp.get("flicker", 0.0))
+	if stage >= 1: flick += 0.4
+	if flick > 0.0 and world.has_method("horror_flicker"):
+		world.horror_flicker(at + Vector3.UP*3, minf(2.5, flick), false)
+	if hx == null: return
+	match str(sp.get("fx", "none")):
+		"drop": if hx.has_method("drop"): hx.drop(at + Vector3.UP*1.4, "tray", "extra_clatter", 0.2)
+		"papers": if hx.has_method("drop"): hx.drop(at + Vector3.UP*1.1, "papers", "extra_whisper", 0.3)
+		"wheelchair": if hx.has_method("roll_wheelchair"): hx.roll_wheelchair(at, 0.0, 1.3, 0.2, 2.2)
+		"apparition": if hx.has_method("watcher"): hx.watcher(at, 0.0, minf(6.0, float(sp.get("ttl", 6.0))), false, 0)
+		"stinger": if hx.has_method("stinger"): hx.stinger("2", 0.62)
+		"steps": if cam != null and hx.has_method("steps_behind"): hx.steps_behind(cam)
+		"hum": if hx.has_method("hum"): hx.hum(at)
+	# 后期阶段补一层无实体的低频氛围，环境随进度逐渐"活"起来。
+	if stage >= 2 and hx.has_method("hum"): hx.hum(at)
 
 func tick(delta: float,shift) -> void:
 	if dark_time > 0:
@@ -180,7 +238,7 @@ func tick(delta: float,shift) -> void:
 		var p: Vector3 = shift.position_of(subject)
 		if not p.is_finite(): p = backup
 		p.y = 0
-		if age > 6 and not fading:
+		if age > double_ttl * 0.5 and not fading:
 			fading = true
 			shift.game.audio.at("sc_whisper1",double.position + Vector3.UP)
 			shift.game._show_subtitle("「跟我走，灯亮的地方不安全。」")
@@ -193,7 +251,7 @@ func tick(delta: float,shift) -> void:
 			else: moving = false
 		if distance > 0.12: double.look_at(goal)
 		double.set_motion(moving,0.55)
-		if age > 12.0:
+		if age > double_ttl:
 			world.horror_flicker(double.position,1.4,false)
 			double.queue_free()
 			double = null
