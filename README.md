@@ -9,13 +9,14 @@
 - 序章通关后自动经过加载页进入第一章（线索板与时钟延续），无需重开。
 - 夜班状态：手电有电量（开着耗、关着回充、低电抽搐）、奔跑有体力、暗处会心跳加快（暗角+镜头微晃）；线索推进后走廊里会悄悄多出“不对劲”的东西，走近对准可上报。
 
-**内测与后续开发** · [1.28 后续优化与验收计划](设计文档/1.28-roadmap.md) · [下载 1.30 内测包](Android/待上传/1.30/NightWard-1.30.apk)
+**内测与后续开发** · [1.28 后续优化与验收计划](设计文档/1.28-roadmap.md) · [下载 1.31 内测包](Android/待上传/1.31/NightWard-1.31.apk)
 
 ## 仓库里有什么
 
 | 路径 | 说明 |
 |---|---|
 | `GodotProject/` | 主工程：`project.godot`、脚本（`scripts/`）、场景（`scenes/`）与运行资源（`assets/`） |
+| [Android/待上传/1.31/NightWard-1.31.apk](Android/待上传/1.31/NightWard-1.31.apk) | 1.31 内测包（versionCode 36，ARM64，89.1 MiB，`com.nightward.huihunye.share`），含 1.21–1.30 全部内容，并新增住院楼旧楼连廊扩建：3 间新房、1 条连廊、6 条可选线索与太平间钥匙链、2 处查房异常与 5 处新惊吓 |
 | [Android/待上传/1.30/NightWard-1.30.apk](Android/待上传/1.30/NightWard-1.30.apk) | 1.30 P1 内测包（versionCode 35，ARM64，89.1 MiB，`com.nightward.huihunye.share`），含 1.21–1.29 联机/调查/生存玩法、P0 稳定性修复，以及 1.30 第一人称握点适配、队友动作、大厅配置版本与追逐出生点避让 |
 | [Android/待上传/1.29.1/NightWard-1.29.1.apk](Android/待上传/1.29.1/NightWard-1.29.1.apk) | 1.29 修订包（versionCode 33，ARM64，89.1 MiB，`com.nightward.huihunye.share`），含 1.21–1.29 联机/调查/生存玩法、P0 稳定性修复与续玩卡关修复 |
 | [Android/待上传/1.28/NightWard-1.28.apk](Android/待上传/1.28/NightWard-1.28.apk) | 综合内测包（versionCode 31，ARM64，89.1 MiB），包含 1.21 至 1.28 的联机、调查和生存玩法 |
@@ -69,6 +70,7 @@
 - 1.29.1 修订包：`Android/待上传/1.29.1/NightWard-1.29.1.apk`（code33，修复续玩卡关；`verify_release.py --cold` 全 PASS）
 - 1.29.2 修订包：`Android/待上传/1.29.2/NightWard-1.29.2.apk`（code34，修复异地中转断线后的自动重连与席位恢复；蒲公英 Build 8 https://www.pgyer.com/89e9f2ffbc5bbc5a17c69652d822a665 ）
 - 1.30 P1 内测包：`Android/待上传/1.30/NightWard-1.30.apk`（code35，26 皮肤握点/三档视野适配、队友动作、大厅房间配置版本与追逐出生点避让；蒲公英 Build 9 https://www.pgyer.com/287a4dfd30a4f76017b8717a3cb5dd45 ；GitHub Release v1.30 asset）
+- 1.31 内测包：`Android/待上传/1.31/NightWard-1.31.apk`（code36，住院楼地图从 18×11 扩到 18×17，新增旧楼连廊、配液间/值班室/太平间与可选调查线；蒲公英 Build 10 https://www.pgyer.com/209c89904ed44ffc28110a6c8479c501 ；GitHub Release v1.31 asset https://github.com/shaomwmw-cell/XUE/releases/download/v1.31/NightWard-1.31.apk ）
 - 自建中转：阿里云轻量 47.95.230.23，`/opt/nightward-relay` + systemd `nightward-relay.service`（PORT=8790），防火墙放行 TCP 8790；部署步骤见 `设计文档/联机方案-WebRTC-P2P打洞.md` §15
 - 1.13 安装链接：https://www.pgyer.com/2650fbfe0005276c41bbcda5c3c4ebc8
 

@@ -15,7 +15,11 @@ const Art = preload("res://scripts/ward_art.gd")
 
 const CELL := 3.2
 const COLS := 18
-const ROWS := 11
+const ROWS := 17
+# 1.31：住院楼向南扩出「旧楼连廊」与三间新房（配液间 / 值班室 / 太平间）。
+# ANCHOR_* 固定坐标锚点，使 ROWS 变化后 r0~r9 的所有既有世界坐标完全不变。
+const ANCHOR_COLS := 18
+const ANCHOR_ROWS := 11
 const GRID := [
 	"##################",
 	"#.....#.....#....#",
@@ -27,9 +31,16 @@ const GRID := [
 	"#.....#.....#....#",
 	"#.....#.....#....#",
 	"#.....#.....#....#",
+	"##.#####.####.####",
+	"#................#",
+	"###.#####.####.###",
+	"#.....#.....#....#",
+	"#.....#.....#....#",
+	"#.....#.....#....#",
 	"##################"
 ]
-const DOORWAY_CELLS := [[3, 4], [9, 4], [14, 4], [2, 6], [8, 6], [13, 6], [16, 5]]
+const DOORWAY_CELLS := [[3, 4], [9, 4], [14, 4], [2, 6], [8, 6], [13, 6], [16, 5],
+	[2, 10], [8, 10], [13, 10], [3, 12], [9, 12], [14, 12]]
 const FURNITURE_MIN_H := 0.34
 const FURNITURE_MIN_XZ := 0.18
 
@@ -81,6 +92,8 @@ var spawn_yaw:float=-PI/2
 const UNLOCK := {
 	"ward_key": ["f:nurse_log"],
 	"duty_key": ["d:w307"],
+	# 1.31 旧楼支线：先读到值班表，值班室桌上的太平间钥匙才拿得到。
+	"morgue_key": ["f:roster_note"],
 }
 # 1.14 查房异常：随线索进度悄悄出现的“不对劲”，走近对准可上报。
 const ANOM_DEFS := [
@@ -92,6 +105,11 @@ const ANOM_DEFS := [
 	 "name": "302 门前的香碗", "note": "302 病房门口摆着一只白瓷碗，碗里三炷香烧了一半。"},
 	{"id": "b4_cloth", "kind": "cloth", "pos": Vector3(8.9, 0.0, 0.4), "yaw": 0.0, "focus_y": 1.75,
 	 "name": "走廊的白布", "note": "走廊东段顶上垂下几条白布，把去路挡了一半。"},
+	# 1.31 旧楼连廊与南侧新房
+	{"id": "b5_lantern", "kind": "lantern", "pos": Vector3(-4.8, 0.0, 19.2), "yaw": 0.0, "focus_y": 2.34,
+	 "name": "连廊的白纸灯笼", "note": "旧楼连廊顶上多出一盏白纸灯笼，纸上写着个「回」字，没有风却在轻轻转。"},
+	{"id": "b6_mark", "kind": "mark", "pos": Vector3(17.6, 0.0, 25.9), "yaw": 0.0, "focus_y": 1.30,
+	 "name": "太平间的奠字", "note": "太平间里侧墙上多出一个朱红的「奠」字，下面压着一张没写名字的黄纸。"},
 ]
 var _fx_done:Dictionary={}
 var _event_timers:Array=[]
@@ -113,13 +131,13 @@ func setup(a: AudioGen, callbacks: Dictionary, progress := Callable()) -> void:
 	await _build(progress)
 
 func _wx(c: float) -> float:
-	return (c - float(COLS) / 2.0 + 0.5) * CELL
+	return (c - float(ANCHOR_COLS) / 2.0 + 0.5) * CELL
 
 func _wz(r: float) -> float:
-	return (r - float(ROWS) / 2.0 + 0.5) * CELL
+	return (r - float(ANCHOR_ROWS) / 2.0 + 0.5) * CELL
 
 func cell_of(x: float, z: float) -> Vector2i:
-	return Vector2i(int(floor(x / CELL + float(COLS) / 2.0)), int(floor(z / CELL + float(ROWS) / 2.0)))
+	return Vector2i(int(floor(x / CELL + float(ANCHOR_COLS) / 2.0)), int(floor(z / CELL + float(ANCHOR_ROWS) / 2.0)))
 
 func step_height(_x: float, _z: float) -> float:
 	return 0.0
@@ -146,13 +164,20 @@ func region_of(c: Vector2i) -> String:
 	var cx: int = clampi(c.x, 0, COLS - 1)
 	if c.y == 5 or ((c.y == 4 or c.y == 6) and GRID[c.y][cx] == "."):
 		return "住院楼走廊"
+	# 1.31：第 11 行是旧楼连廊，第 10/12 行是其两侧带门洞的隔墙行。
+	if c.y == 11 or ((c.y == 10 or c.y == 12) and GRID[c.y][cx] == "."):
+		return "旧楼连廊"
 	if c.y < 5:
 		if c.x <= 5: return "301 病房"
 		if c.x <= 11: return "302 病房"
 		return "307 病房"
-	if c.x <= 5: return "治疗室"
-	if c.x <= 11: return "护士站"
-	return "污洗间"
+	if c.y < 10:
+		if c.x <= 5: return "治疗室"
+		if c.x <= 11: return "护士站"
+		return "污洗间"
+	if c.x <= 5: return "配液间"
+	if c.x <= 11: return "值班室"
+	return "太平间"
 
 func chapter_goal(got: Array) -> String:
 	if not flags.has("nurse_log"): return "去护士站翻看交班本"
@@ -234,14 +259,17 @@ func _build(progress := Callable()) -> void:
 	amb.environment = env
 	add_child(amb)
 
+	# 1.31：网格向南扩展后，地面/吊顶需平移到新网格中心（列锚点不变，x 仍为 0）。
+	var cz_center := (_wz(0.0) + _wz(float(ROWS - 1))) * 0.5
 	var fl := MeshInstance3D.new()
 	var pm := PlaneMesh.new(); pm.size = Vector2(COLS * CELL, ROWS * CELL)
 	fl.mesh = pm; fl.material_override = P.aged(floor_mat)
+	fl.position.z = cz_center
 	room.add_child(fl)
 	var cl := MeshInstance3D.new()
 	var cm := PlaneMesh.new(); cm.size = Vector2(COLS * CELL, ROWS * CELL)
 	cl.mesh = cm; cl.material_override = ceil_mat
-	cl.position.y = 3.5; cl.rotation.x = PI
+	cl.position = Vector3(0.0, 3.5, cz_center); cl.rotation.x = PI
 	room.add_child(cl)
 
 	if progress.is_valid(): await progress.call(20, "铺设住院楼走廊")
@@ -250,6 +278,11 @@ func _build(progress := Callable()) -> void:
 		_floor_zone(room, spec[0], spec[1], spec[2], spec[3],
 			P.surface_m("terrazzo_dark", Vector2((spec[1] - spec[0] + 1.0) * CELL, (spec[3] - spec[2] + 1.0) * CELL), Color(0.50, 0.55, 0.53)))
 	_floor_zone(room, 7.0, 11.0, 7.0, 9.0, P.surface_m("tile_floor", Vector2(16.0, 9.6), Color(0.58, 0.64, 0.62)))
+	# 1.31：旧楼连廊与南侧三间新房的地面分区。
+	_floor_zone(room, 1.0, 16.0, 11.0, 11.0, P.surface_m("terrazzo_old", Vector2(51.2, 3.2), Color(0.42, 0.47, 0.46)))
+	for spec in [[1.0, 5.0, 13.0, 15.0], [7.0, 11.0, 13.0, 15.0], [13.0, 16.0, 13.0, 15.0]]:
+		_floor_zone(room, spec[0], spec[1], spec[2], spec[3],
+			P.surface_m("terrazzo_old_room", Vector2((spec[1] - spec[0] + 1.0) * CELL, (spec[3] - spec[2] + 1.0) * CELL), Color(0.40, 0.44, 0.43)))
 
 	if progress.is_valid(): await progress.call(30, "砌筑病房隔墙")
 	for r in ROWS:
@@ -354,6 +387,11 @@ func _build_lights_and_switches(room: Node3D) -> void:
 		[-20.8, 9.6, 0.44, false], [-14.4, 9.6, 0.0, false],
 		[-1.6, 9.6, 0.66, false], [4.8, 9.6, 0.44, false],
 		[17.6, 9.6, 0.0, false], [22.4, 9.6, 0.38, true],
+		# 1.31 旧楼连廊与南侧三间新房
+		[-20.8, 19.2, 0.40, false], [-8.0, 19.2, 0.0, false],
+		[4.8, 19.2, 0.46, true], [17.6, 19.2, 0.38, false],
+		[-17.6, 28.8, 0.42, false], [1.6, 28.8, 0.52, true],
+		[17.6, 28.8, 0.0, false], [22.4, 28.8, 0.34, true],
 	]
 	for i in circuits.size():
 		var spec: Array = circuits[i]
@@ -382,9 +420,10 @@ func _build_signs(room: Node3D) -> void:
 	B.wall_clock(room, Vector3(-12.6, 2.48, -1.57))
 	B.vent(room, Vector3(-6.5, 2.94, -1.57))
 	B.vent(room, Vector3(9.6, 2.94, 1.57), PI)
-	# 病房门牌
+	# 病房门牌（含 1.31 旧楼三间新房的门牌）
 	for spec in [[-17.6, -4.83, "301 病房"], [1.6, -4.83, "302 病房"], [17.6, -4.83, "307 病房"],
-			[-20.8, 4.83, "治疗室"], [14.4, 4.83, "污洗间"]]:
+			[-20.8, 4.83, "治疗室"], [14.4, 4.83, "污洗间"],
+			[-17.6, 23.95, "配液间"], [1.6, 23.95, "值班室"], [17.6, 23.95, "太平间"]]:
 		var g := Node3D.new()
 		g.position = Vector3(spec[0], 2.62, spec[1])
 		g.rotation.y = 0.0 if spec[1] < 0 else PI
@@ -399,6 +438,11 @@ func _build_night_guides(room: Node3D) -> void:
 		[Vector3(-1.6, 2.35, 0.0), 0.22, 5.4],
 		[Vector3(-1.6, 2.35, 9.6), 0.22, 5.0],
 		[Vector3(17.6, 2.35, -12.2), 0.2, 4.8],
+		# 1.31 旧楼连廊与南侧新房
+		[Vector3(-14.4, 2.35, 19.2), 0.22, 5.2],
+		[Vector3(14.4, 2.35, 19.2), 0.22, 5.2],
+		[Vector3(1.6, 2.35, 28.8), 0.20, 5.0],
+		[Vector3(17.6, 2.35, 30.0), 0.18, 4.6],
 	]
 	for g in guides:
 		var ol := OmniLight3D.new()
@@ -432,6 +476,11 @@ func _build_indicators(room: Node3D) -> void:
 		[Vector3(23.3, 2.52, -1.53), Color("4fd08a"), true, "后廊", 0.0],
 		[Vector3(4.6, 2.46, 4.86), Color("e0673f"), true, "护士站", 0.0],
 		[Vector3(17.6, 2.34, -14.28), Color("e0673f"), false, "307", 0.0],
+		# 1.31 旧楼连廊与南侧三间新房
+		[Vector3(-1.6, 2.42, 17.66), Color("4fd08a"), false, "旧楼连廊", 0.0],
+		[Vector3(-19.2, 2.42, 23.94), Color("e0673f"), false, "配液", 0.0],
+		[Vector3(1.6, 2.42, 23.94), Color("4fd08a"), true, "值班室", 0.0],
+		[Vector3(19.6, 2.42, 23.94), Color("e0673f"), false, "太平间", 0.0],
 	]
 	for s in specs:
 		_make_indicator(room, s[0], s[1], bool(s[2]), str(s[3]), float(s[4]))
@@ -576,6 +625,19 @@ func _after_progress(id: String) -> void:
 		"gate":
 			_narrate("c1_gate_open")
 			_queue_fx("c1_gate_figure", 0.7, _fx_gate_figure)
+		# 1.31 旧楼可选调查线的进度事件
+		"supply_log":
+			_queue_fx("c2_supply_drop", 1.4, _fx_supply_drop)
+			_queue_fx("anom_supply", 3.0, _spawn_anomaly)
+		"roster_note":
+			_queue_fx("c2_roster", 1.6, _fx_roster)
+			_queue_fx("anom_roster", 3.4, _spawn_anomaly)
+		"morgue_key":
+			_queue_fx("c2_key", 1.2, _fx_morgue_key)
+		"morgue_tag":
+			_queue_fx("c2_tag", 1.0, _fx_morgue_tag)
+		"w_morgue":
+			_queue_fx("c2_morgue_open", 0.9, _fx_morgue_open)
 
 # ---- 1.20 新增惊吓（lostwave CC0 音效 / 配乐） ----
 func _scare_in_front(camera: Camera3D, delay: float, msg: String) -> void:
@@ -631,6 +693,40 @@ func _fx_gate_figure() -> void:
 	horror.slam(Vector3(gp.x, 1.2, gp.z), 0.84)
 	horror.apparition(Vector3(gp.x - 1.4, 0.0, gp.z + 0.3), 0.0, 5.0)
 	horror.stinger("3", 0.5)
+
+# ---- 1.31 旧楼调查线的进度惊吓 ----
+func _fx_supply_drop() -> void:
+	horror.drop(Vector3(-18.4, 0.9, 27.6), "bottle", "extra_clatter")
+	horror_flicker(Vector3(-17.6, 3.2, 28.8), 1.7, false)
+	if signal_observe != null:
+		signal_observe.call("配液间里，一只空药瓶自己从架子上滚了下来。")
+
+func _fx_roster() -> void:
+	horror.whisper_at(Vector3(0.0, 1.5, 30.0), 0.5)
+	horror_flicker(Vector3(1.6, 3.2, 28.8), 1.9, false)
+	audio.at("sc_vhs", Vector3(1.6, 1.5, 28.8), 0.34, 200)
+	if signal_observe != null:
+		signal_observe.call("值班室的台灯闪了一下，值班表上的名字少了一个。")
+
+func _fx_morgue_key() -> void:
+	horror.stinger("2", 0.42)
+	audio.at("sc_scrape", Vector3(17.6, 1.2, 23.94), 0.4, 160)
+	if signal_observe != null:
+		signal_observe.call("连廊那头，太平间的门被谁敲了一下。")
+
+func _fx_morgue_tag() -> void:
+	horror.slam(Vector3(18.5, 1.2, 32.9), 0.8)
+	horror.stinger("3", 0.5)
+	horror.whisper_at(Vector3(17.6, 1.5, 30.4), 0.55)
+	if signal_observe != null:
+		signal_observe.call("冷柜里，有人很轻地咳了一声。")
+
+func _fx_morgue_open() -> void:
+	horror.hum(Vector3(18.0, 1.5, 28.8), 0.32)
+	horror_flicker(Vector3(17.6, 3.2, 28.8), 2.1, true)
+	audio.at("sc_fluorescent", Vector3(17.6, 2.9, 28.8), 0.34, 200)
+	if signal_observe != null:
+		signal_observe.call("太平间的冷气顺着连廊漫了出去。")
 
 
 # 1.14：查房异常——按时把下一处“不对劲”摆出来（不弹提示、不出声，靠玩家自己发现）。
@@ -784,6 +880,29 @@ func _tick_12(delta: float, camera: Camera3D) -> void:
 		if Vector2(ppos.x - 17.7, ppos.z + 13.22).length() < 2.3:
 			_fx_done["c1_jump_bed"] = true
 			_scare_in_front(camera, 0.18, "床上那团黑影，慢慢坐了起来。")
+	# 1.31 旧楼连廊与南侧新房的专属惊吓（各只触发一次）
+	if not _fx_done.has("c2_wing_enter") and ppos.z > 17.2 and ppos.z < 21.0 and absf(ppos.x) < 22.0:
+		_fx_done["c2_wing_enter"] = true
+		horror.apparition(Vector3(22.0, 0.0, 19.2), -PI / 2, 9.0)
+		horror_flicker(Vector3(17.6, 3.2, 19.2), 1.8, false)
+		if signal_observe != null:
+			signal_observe.call("连廊尽头，有个提着灯笼的人影一闪就没了。")
+	if not _fx_done.has("c2_wing_behind") and ppos.z > 17.2 and ppos.x < -8.0:
+		_fx_done["c2_wing_behind"] = true
+		horror.steps_behind(camera)
+		audio.at("sc_whisper1", Vector3(-16.0, 1.5, 19.2), 0.42, 200)
+		if signal_observe != null:
+			signal_observe.call("连廊西段，身后多了一串湿脚印。")
+	if not _fx_done.has("c2_supply_jump") and Vector2(ppos.x + 17.6, ppos.z - 27.2).length() < 2.4:
+		_fx_done["c2_supply_jump"] = true
+		_scare_in_front(camera, 0.18, "药架的玻璃门里，映出一个不在这里的人。")
+	if not _fx_done.has("c2_duty_watch") and ppos.z > 24.0 and ppos.x > -6.0 and ppos.x < 9.0:
+		_fx_done["c2_duty_watch"] = true
+		horror.apparition(Vector3(7.6, 0.0, 31.0), PI / 2, 8.0)
+		horror.whisper_at(Vector3(4.0, 1.5, 29.6), 0.48)
+	if doors["w_morgue"].open and not _fx_done.has("c2_morgue_cold") and ppos.z > 24.0 and ppos.x > 13.0:
+		_fx_done["c2_morgue_cold"] = true
+		_scare_in_front(camera, 0.22, "冷柜第三格的玻璃上，贴着一张脸。")
 	_update_guide(t)
 
 func _build_doors(room: Node3D) -> void:
@@ -799,6 +918,14 @@ func _build_doors(room: Node3D) -> void:
 		{"id": "gate", "c": 16, "r": 5, "axis": "v", "name": "后廊铁门", "need": "duty_key",
 			"locked": "铁门从另一侧锁着。锁孔是老式三棱锁，门牌上写着「后廊 · 值班钥匙」。",
 			"open": "值班钥匙转了半圈，铁门开了。门后是通往旧楼的连廊，白灯笼在雾里晃了一下。\n\n【第一章完成】", "clear": true},
+		# 1.31 旧楼连廊南侧三间新房：只有太平间上锁，钥匙藏在值班室。
+		{"id": "w_supply", "c": 3, "r": 12, "axis": "h", "name": "配液间", "need": "", "locked": "",
+			"open": "配液间的门轴锈得厉害，推开时发出很长的一声。里面一排药架，标签全是手写的。"},
+		{"id": "w_duty", "c": 9, "r": 12, "axis": "h", "name": "值班室", "need": "", "locked": "",
+			"open": "值班室里还亮着一盏台灯，桌上摊着没写完的值班表，笔尖的墨迹没干。"},
+		{"id": "w_morgue", "c": 14, "r": 12, "axis": "h", "name": "太平间", "need": "morgue_key",
+			"locked": "门上挂着一把小铜锁，锁牌写着「太平间 · 钥匙在值班室」。门缝里透出一股冷气。",
+			"open": "铜锁弹开。太平间的冷柜有一格是空的，柜门从里面虚掩着。"},
 	]
 	for s in specs:
 		var tex: Texture = G.sign_tex(s["name"], "", Color(0.86, 0.68, 0.38))
@@ -871,6 +998,59 @@ func _furnish(room: Node3D, dark_wood: Material, _metal: Material) -> void:
 	Models.instance("cart", room, Vector3(4.4, 0, -1.22), PI, 0.92, 0.86, 0.55)
 	Models.instance("wood_chair", room, Vector3(20.4, 0, 1.24), 0.3, 0.85)
 	Models.instance("wheelchair", room, Vector3(12.6, 0, 1.1), -0.4, 0.95)
+	_furnish_old_wing(room, dark_wood)
+
+# 1.31：旧楼连廊（r11）与南侧三间新房（r13~r15）的陈设。
+# 所有大件都靠墙或贴后墙摆放，中线保持 1.6m 以上通行宽度。
+func _furnish_old_wing(room: Node3D, dark_wood: Material) -> void:
+	# ---- 旧楼连廊 ----
+	B.pipes(room, Vector3(-1.6, 3.12, 17.85), 46.0, "x")
+	B.wall_board(room, Vector3(-6.4, 1.86, 17.66), 1.9, 0.72, 0.0, "旧楼连廊 · 夜间封闭")
+	B.exit_sign(room, Vector3(25.55, 2.86, 19.2), -PI / 2)
+	Models.instance("bench", room, Vector3(-14.4, 0, 17.95), 0.0, 0.82, 2.36, 0.54)
+	Models.instance("bench", room, Vector3(9.6, 0, 20.45), PI, 0.82, 2.36, 0.54)
+	Models.instance("cart", room, Vector3(4.8, 0, 17.95), 0.0, 0.92, 0.86, 0.55)
+	B.stretcher(room, Vector3(-2.0, 0, 20.4))
+	Models.instance("wheelchair", room, Vector3(-20.0, 0, 20.4), -0.4, 0.95)
+	lanterns.append(B.lantern(room, Vector3(-8.0, 2.78, 19.2)))
+	lanterns.append(B.lantern(room, Vector3(14.4, 2.78, 19.2)))
+	# ---- 配液间（c1~5） ----
+	Models.instance("steel_shelves", room, Vector3(-23.0, 0, 32.4), PI, 1.8, 1.3, 0.48)
+	Models.instance("steel_shelves", room, Vector3(-19.4, 0, 32.4), PI, 1.8, 1.3, 0.48)
+	B.medicine_cabinet(room, Vector3(-14.4, 0, 32.9), PI)
+	B.sink(room, Vector3(-11.4, 0, 32.6), -PI / 2)
+	B.treatment_cart(room, Vector3(-17.6, 0, 27.2), 0.4)
+	Models.instance("drawer_cabinet", room, Vector3(-24.2, 0, 26.0), 0, 0.9, 1.1, 0.56)
+	for i in 6:
+		Art.vial(room, Vector3(-22.6 + float(i) * 0.16, 1.02, 32.3), i)
+	B.wall_board(room, Vector3(-17.6, 1.86, 23.94), 1.5, 0.72, 0.0, "配液间 · 夜间配药登记")
+	B.task_light(room, Vector3(-17.6, 1.5, 26.6))
+	# ---- 值班室（c7~11） ----
+	B.desk(room, Vector3(0.0, 0, 28.4), 2.2, 0.9, dark_wood)
+	Models.instance("wood_chair", room, Vector3(0.2, 0, 26.9), PI, 0.85)
+	Models.instance("drawer_cabinet", room, Vector3(-5.2, 0, 32.6), 0, 0.9, 1.1, 0.56)
+	Models.instance("sofa", room, Vector3(7.0, 0, 31.0), -PI / 2, 0.86, 2.0, 0.85)
+	B.task_light(room, Vector3(-0.6, 1.5, 28.4), false)
+	B.monitor(room, Vector3(1.5, 0.9, 28.4), 0.0)
+	B.wall_clock(room, Vector3(1.6, 2.48, 23.94), PI)
+	B.notice_wall(room, Vector3(4.8, 1.6, 23.94), 3.0, "h", 7)
+	B.wall_board(room, Vector3(1.6, 1.86, 33.5), 1.5, 0.72, PI, "值班室 · 交接班")
+	# ---- 太平间（c13~16） ----
+	var steel := B.m("morgue_steel", Color(0.62, 0.68, 0.67), 0.42, 0.62)
+	var seam := B.m("morgue_seam", Color(0.14, 0.17, 0.17), 0.8)
+	var handle := B.m("morgue_handle", Color(0.72, 0.76, 0.72), 0.35, 0.7)
+	for i in 4:
+		var cx2 := 14.0 + float(i) * 1.5
+		B.box(room, Vector3(1.36, 2.1, 0.78), Vector3(cx2, 1.05, 32.9), steel)
+		for j in 2:
+			B.box(room, Vector3(1.2, 0.03, 0.02), Vector3(cx2, 0.55 + float(j) * 0.95, 33.31), seam)
+			B.cyl(room, 0.035, 0.06, Vector3(cx2 + 0.48, 0.9 + float(j) * 0.95, 33.33), handle, 10, Vector3(PI / 2, 0, 0))
+	B.stretcher(room, Vector3(18.0, 0, 27.2))
+	B.red_curtain(room, Vector3(17.6, 0, 23.94), 4.4, 2.2)
+	B.pipes(room, Vector3(18.0, 3.12, 29.6), 9.0, "x")
+	Models.instance("trash", room, Vector3(24.4, 0, 25.4), 0, 0.47, 0.31, 0.31)
+	lanterns.append(B.lantern(room, Vector3(20.8, 2.78, 25.6)))
+	B.wall_board(room, Vector3(20.8, 1.86, 23.94), 1.4, 0.72, 0.0, "太平间 · 冷藏登记")
 
 # ---- 道具载体：与序章一样全部是真实可交互载体，无发光提示方块 ----
 func _paper_carrier(g: Node3D) -> void:
@@ -945,6 +1125,23 @@ func _build_items(room: Node3D) -> void:
 	# 307 病房：床头柜里的值班钥匙
 	_item(room, "duty_key", Vector3(17.7, 0.7, -13.22), "key", 0.35, "拿起床头柜上的值班钥匙", "值班钥匙",
 		"一枚细长的铁钥匙，拴着块旧铁牌：「后廊铁门」。\n钥匙下面压着半张被撕掉的照片，只剩一只穿护士鞋的脚。\n\n【获得：值班钥匙】可打开走廊东端的后廊铁门。", "key", false, "照片上那只护士鞋，不知何时，正对着你的脚。")
+
+	# ---- 1.31 旧楼连廊与南侧三间新房：可选调查线，不参与 chapter_goal 主线链 ----
+	_item(room, "wing_notice", Vector3(-14.4, 0.52, 17.95), "paper", 0.1, "读长凳上的封楼通知", "旧楼连廊 · 封楼通知",
+		"「因管线检修，旧楼连廊自即日起夜间封闭。配液间、值班室、太平间一并停用，钥匙由值班护士保管。」\n\n落款是 1993 年 11 月，公章却盖在纸的背面。\n\n背面另有一行铅笔字：「封楼那天，值班表还没填完。」", "doc", true)
+	_item(room, "supply_log", Vector3(-17.6, 0.92, 27.2), "ledger", 0.4, "翻看治疗车上的夜间配液记录", "配液间 · 夜间配液记录",
+		"23:50　307 床，地西泮一支，配液人：值班护士。\n00:10　307 床，地西泮一支，配液人：值班护士。\n00:30　307 床，地西泮一支，配液人：值班护士。\n\n同一张单子上，交班本的 307 按铃时间是 22:40。药却一直配到后半夜。\n\n【旧物档案 8/24：夜间配液记录】", "doc", true,
+		"配液记录最后一行的墨迹，正在慢慢往下淌。", true)
+	_item(room, "roster_note", Vector3(-0.5, 0.86, 28.4), "ledger", 0.12, "翻开桌上没写完的夜班值班表", "值班室 · 夜班值班表",
+		"床号　301　302　307\n交班　22:00　22:00　22:40\n签名　李　李　（空白）\n\n307 床的交班比别的床晚了四十分钟，签字栏却是空的。交班本上记着：22:40 307 按铃，无人应答；00:00 铃还在响。\n\n值班表右上角别着一把小铜钥匙，牌上写着「太平间」。\n\n【旧物档案 9/24：夜班值班表】", "doc", true, "", true)
+	_item(room, "morgue_key", Vector3(1.4, 0.86, 28.4), "key", -0.2, "取下值班表上的太平间铜钥匙", "太平间铜钥匙",
+		"一把小铜钥匙，拴着的铁牌磨得发白：「太平间 · 冷藏柜」。\n钥匙柄上缠着一小截红绳，和 307 门把上那圈是同一种。\n\n【获得：太平间钥匙】可打开旧楼连廊南侧的太平间。", "key", false)
+	_item(room, "duty_card", Vector3(-5.2, 0.95, 32.6), "paper", 0.6, "查看柜子上的交接班卡片", "值班室 · 交接班卡片",
+		"卡片正面：交班 22:40，接班 22:40，交接双方同一笔迹。\n卡片背面用红笔写着：「别在交班时间去 307，那时候床上没人，铃却会响。」\n\n压在卡片下面的是一只停摆的怀表，指针停在 00:00。\n\n【旧物档案 10/24：交接班卡片】", "doc", true,
+		"怀表的秒针，忽然走了一格。", true)
+	_item(room, "morgue_tag", Vector3(18.0, 0.62, 27.2), "paper", -0.3, "拾起担架上的脚趾牌", "太平间 · 无名脚趾牌",
+		"一枚薄薄的铜牌，本该写姓名和床号，却只刻了一个「307」。\n背面有个用指甲划出来的字：「回」。\n\n冷柜第三格是空的，柜门从里面虚掩着，内壁结的霜上有一只手印。\n\n【旧物档案 11/24：无名脚趾牌】", "doc", true,
+		"冷柜第三格的门，自己合上了。", true)
 
 # ============================== 交互判定 ==============================
 

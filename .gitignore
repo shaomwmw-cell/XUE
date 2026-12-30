@@ -117,3 +117,7 @@
 !/tools/env_pass/remote_pose_test.gd
 !/tools/env_pass/hunter_spawn_test.gd
 !/tools/env_pass/fp_fit_test.gd
+!/Android/待上传/1.31/
+/Android/待上传/1.31/*
+!/Android/待上传/1.31/NightWard-1.31.apk
+!/tools/env_pass/chapter2_expand_test.gd
