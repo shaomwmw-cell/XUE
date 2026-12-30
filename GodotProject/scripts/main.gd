@@ -5,6 +5,7 @@ const Chapter2World = preload("res://scripts/chapter2_world.gd")
 const PlayerController = preload("res://scripts/player.gd")
 const AudioGen = preload("res://scripts/audio_gen.gd")
 const VS = preload("res://scripts/visual_settings.gd")
+const MenuAmbience = preload("res://scripts/menu_ambience.gd")
 
 const Deck=preload("res://scripts/touch_deck.gd")
 const LoadingScreen=preload("res://scripts/loading_screen.gd")
@@ -99,6 +100,10 @@ var phone_invert: Button
 var phone_left: Button
 var phone_vibe: Button
 var phone_scroll: ScrollContainer
+# 1.34 动态主菜单：组合层 + 静态背景开关（手机/桌面各一份）。
+var menu_ambience: MenuAmbience
+var phone_static_check: Button
+var menu_static_check: CheckButton
 
 
 var audio: AudioGen
@@ -146,6 +151,7 @@ func _layout() -> void:
 		menu.size = vp
 		if menu_frame != null: menu_frame.position = off
 		if menu_bg != null: menu_bg.size = vp
+		if menu_ambience != null: menu_ambience.resize(vp.x, vp.y)
 	if ui_frame != null: ui_frame.position = off
 	for sc in _overlays:
 		if is_instance_valid(sc):
@@ -187,6 +193,8 @@ func _ready() -> void:
 	hud.visible = false
 	VS.load_cfg()
 	VS.apply(self)
+	menu_ambience.wire_press(menu)
+	menu_ambience.set_static_background(VS.static_background)
 	_layout()
 	get_viewport().size_changed.connect(_layout)
 	_refresh_continue()
@@ -358,6 +366,20 @@ func _build_menu() -> void:
 	character_page.confirmed.connect(_on_character_confirmed)
 	character_page.closed.connect(_on_character_closed)
 	_refresh_char_button()
+	# 1.34：动态氛围层插在背景图与按钮层之间，MOUSE_FILTER_IGNORE，不改任何按钮坐标。
+	menu_ambience = MenuAmbience.new()
+	menu_ambience.name = "Ambience"
+	menu.add_child(menu_ambience)
+	menu_ambience.setup(menu.size.x, menu.size.y)
+	menu.move_child(menu_ambience, menu_bg.get_index() + 1)
+	menu_ambience.hidden_event_triggered.connect(_on_menu_hidden_event)
+	menu_ambience.press_feedback.connect(Callable(audio, "switch_click"))
+
+## 首页长时间停留的隐藏事件：只补音效与震动，视觉由氛围层自己绘制。
+func _on_menu_hidden_event(_text: String) -> void:
+	audio.scare_cue("sc_whisper1", 0.75)
+	audio.scare_cue("sc_stinger1", 0.55)
+	VS.haptic(45)
 
 func _build_desktop_settings() -> void:
 	var box:=_dialog(settings_panel,"游戏设置","夜班配置",610,690)
@@ -395,7 +417,10 @@ func _build_desktop_settings() -> void:
 	vs_speed.add_item("移动速度  /  标准")
 	vs_speed.add_item("移动速度  /  快  ·  与电脑端一致")
 	U.put(box,vs_speed,40,510,530,40)
-	U.label(box,"设置即时生效并自动保存；高画质会增加发热与耗电。\nMobile 渲染器下 SSAO / SSR / 体积雾不生效。",42,556,538,46,13,U.MUTED)
+	menu_static_check=CheckButton.new()
+	menu_static_check.text="静态主菜单背景（关闭浮尘 / 人影 / 隐藏事件）"
+	U.put(box,menu_static_check,40,552,530,32)
+	U.label(box,"设置即时生效并自动保存；高画质会增加发热与耗电。",42,588,538,20,13,U.MUTED)
 	sound_slider=HSlider.new()
 	sound_slider.max_value=100
 	sound_slider.step=1
@@ -409,9 +434,15 @@ func _build_desktop_settings() -> void:
 		audio.set_enabled(settings_sfx.button_pressed)
 		ambient_choice=settings_amb.button_pressed
 		VS.save_cfg(VS.FPS_VALUES[vs_fps.selected],quality.selected,vs_shadow.selected,vs_fx.selected,vs_speed.selected)
+		_apply_menu_static(menu_static_check.button_pressed)
 		VS.apply(self)
 		settings_panel.hide()
 	)
+
+## 静态背景选项：写配置并即时切换氛围层。
+func _apply_menu_static(on: bool) -> void:
+	VS.save_menu(on)
+	if menu_ambience != null: menu_ambience.set_static_background(on)
 
 func _phone_row(parent:VBoxContainer, caption:String, ctrl:Control, px:int = 21) -> Label:
 	var row:=HBoxContainer.new()
@@ -513,6 +544,7 @@ func _build_phone_settings() -> void:
 	phone_invert=_phone_check(vb,"反转 Y 轴")
 	phone_left=_phone_check(vb,"左手模式（镜像摇杆与按钮）")
 	phone_vibe=_phone_check(vb,"震动反馈（惊吓 / 交互 / 按钮）")
+	phone_static_check=_phone_check(vb,"静态主菜单背景（低性能手机）")
 	var tip:=Label.new()
 	tip.text="设置自动保存，即时生效。手机画质档位决定 3D 渲染分辨率：越低越省电、越不烫。"
 	tip.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
@@ -527,6 +559,7 @@ func _build_phone_settings() -> void:
 		ambient_choice=settings_amb.button_pressed
 		VS.save_cfg(VS.FPS_VALUES[vs_fps.selected],quality.selected,vs_shadow.selected,vs_fx.selected,vs_speed.selected)
 		VS.save_touch(phone_sens.value,phone_fov.value,phone_invert.button_pressed,phone_left.button_pressed,phone_vibe.button_pressed)
+		_apply_menu_static(phone_static_check.button_pressed)
 		VS.apply(self)
 		settings_panel.hide()
 	)
@@ -620,12 +653,19 @@ var room_cfg_ver := 0
 var lobby_pace := 1
 var lobby_cfg_hint := ""
 var lobby_pace_btn: Button
+# 1.34 大厅：房间号复制与中转重连状态提示。
+var lobby_copy: Button
+var lobby_net_state: Label
+var _reconnect_notice := false
 
 func _build_lobby() -> void:
 	lobby_panel = _overlay(menu, "Lobby")
 	lobby_panel.visibility_changed.connect(_menu_focus)
 	var b := _dialog(lobby_panel, "夜班值班室", "人员交接", 1040, 650)
 	lobby_code = U.label(b,"",330,26,470,50,23,U.TEAL,HORIZONTAL_ALIGNMENT_CENTER)
+	lobby_copy = U.button(b,"复制",810,32,96,38,false,16)
+	lobby_copy.pressed.connect(_copy_room_code)
+	lobby_net_state = U.label(b,"",40,70,960,26,15,U.TEAL,HORIZONTAL_ALIGNMENT_CENTER)
 	lobby_hint = U.label(b,"",40,98,960,31,16,U.MUTED,HORIZONTAL_ALIGNMENT_CENTER)
 	for i in 4:
 		var x := 40 + i * 240
@@ -669,6 +709,28 @@ func _build_lobby() -> void:
 	U.button(b,"离开房间",800,542,200,60).pressed.connect(_leave_room)
 	_set_lobby_ch(0)
 	_update_lobby_pace()
+
+## 1.34：把 6 位房间号放进剪贴板，异地邀请不再需要手抄。
+func _copy_room_code() -> void:
+	if lobby_net_state == null: return
+	var code: String = "" if net == null else str(net.get("room_code"))
+	if code == "":
+		lobby_net_state.text = "直连房间请把上面的地址发给队友"
+		return
+	DisplayServer.clipboard_set(code)
+	lobby_net_state.text = "房间号 " + code + " 已复制"
+
+## 1.34：中转闪断时大厅显示自动重连进度与恢复结果。
+func _tick_lobby_net_state() -> void:
+	if lobby_net_state == null or lobby_panel == null or not lobby_panel.visible: return
+	var left: float = 0.0 if net == null else float(net.get("_reconnect_left"))
+	if left > 0.0:
+		lobby_net_state.text = "连接中断，正在自动重连…（%d 秒）" % int(ceil(left))
+		_reconnect_notice = true
+	elif _reconnect_notice:
+		_reconnect_notice = false
+		var active: bool = net != null and bool(net.get("active"))
+		lobby_net_state.text = "已重连回房间，席位与准备状态保留" if active else "重连超时，请返回房间列表重新加入"
 
 func _update_lobby_pace() -> void:
 	if lobby_pace_btn == null: return
@@ -800,6 +862,7 @@ func _refresh_lobby(code:String,ids:Array,host:bool)->void:
 	var relay:bool=str(net.get("mode"))=="relay" and bool(net.get("active"))
 	var addr:String=str(net.get("direct_addr"))
 	lobby_code.text=("房间号   "+code) if code!="" else ("直连地址   "+addr)
+	if lobby_net_state != null and lobby_net_state.text.begins_with("房间号 "): lobby_net_state.text=""
 	if relay:
 		lobby_hint.text="把 6 位房间号发给朋友，异地也能加入（无需同一 WiFi）"
 	elif code!="":
@@ -938,6 +1001,8 @@ func _open_settings() -> void:
 		phone_invert.button_pressed=VS.invert_y
 		phone_left.button_pressed=VS.left_handed
 		phone_vibe.button_pressed=VS.vibration
+	if phone_static_check != null: phone_static_check.button_pressed = VS.static_background
+	if menu_static_check != null: menu_static_check.button_pressed = VS.static_background
 	settings_panel.show()
 
 func phone_mobile_controls_ready()->bool:
@@ -1136,6 +1201,7 @@ func _flash_state(on:bool)->void:
 	watch.flash(on,flash_icon)
 
 func _process(delta:float)->void:
+	_tick_lobby_net_state()
 	if lobby_panel.visible and net != null and net.active and not net.is_host and member_ids.has(1):
 		ping_delay -= delta
 		if ping_delay <= 0:

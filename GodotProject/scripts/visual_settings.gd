@@ -28,6 +28,8 @@ static var fov: float = 74.0
 static var invert_y: bool = false
 static var left_handed: bool = false
 static var vibration: bool = true
+# 1.34：低性能手机可关掉主菜单动态氛围（浮尘 / 人影 / 镜头微移 / 隐藏事件）。
+static var static_background: bool = false
 static var loaded := false
 
 static func _defaults() -> void:
@@ -42,6 +44,7 @@ static func _defaults() -> void:
 	invert_y = false
 	left_handed = false
 	vibration = true
+	static_background = false
 
 static func load_cfg() -> void:
 	if loaded: return
@@ -59,6 +62,11 @@ static func load_cfg() -> void:
 	invert_y = bool(c.get_value("touch", "invert_y", invert_y))
 	left_handed = bool(c.get_value("touch", "left_handed", left_handed))
 	vibration = bool(c.get_value("touch", "vibration", vibration))
+	static_background = bool(c.get_value("menu", "static_background", static_background))
+
+static func save_menu(n_static: bool) -> void:
+	static_background = n_static
+	save_cfg(fps, aa, shadow, fx, speed)
 
 static func save_cfg(n_fps: int, n_aa: int, n_shadow: int, n_fx: int, n_speed: int = -1) -> void:
 	fps = n_fps
@@ -78,6 +86,7 @@ static func save_cfg(n_fps: int, n_aa: int, n_shadow: int, n_fx: int, n_speed: i
 	c.set_value("touch", "invert_y", invert_y)
 	c.set_value("touch", "left_handed", left_handed)
 	c.set_value("touch", "vibration", vibration)
+	c.set_value("menu", "static_background", static_background)
 	c.save(CFG_PATH)
 
 static func save_touch(n_sens: float, n_fov: float, n_invert: bool, n_left: bool, n_vibe: bool) -> void:
