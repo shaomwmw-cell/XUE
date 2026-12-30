@@ -19,7 +19,9 @@ const PLANS := [
 	]
 ]
 const TITLES := {"west":"合闸 · 西路", "east":"合闸 · 东路", "screen":"查看监控", "safe":"开启保险柜","locker":"躲进更衣柜"}
-const CODES := ["731","406"]
+# 1.32 P2：默认码保留作兼容，开局由房主种子通过 set_code 改写当前章节的答案。
+var CODES := ["731","406"]
+var case_code := ""
 var units := {}
 var beds := {}
 var chapter := 0
@@ -27,6 +29,11 @@ var wall := B.m("locker_enamel",Color("365753"),0.6,0.24)
 var edge := B.m("locker_edge",Color("75857a"),0.43,0.46)
 var recess := B.m("locker_inner",Color("111c1e"),0.9)
 var paper := B.m("file_cover",Color("c2ab82"),0.85)
+
+func set_code(code: String) -> void:
+	if code.length() != 3 or not code.is_valid_int(): return
+	case_code = code
+	CODES[chapter] = code
 
 func build(world, mode: int) -> void:
 	chapter = mode

@@ -55,7 +55,13 @@ func _channel(index: int) -> void:
 	var w = game.world
 	var unit: Dictionary = w.equipment.units["unit_%d" % index]
 	var secret: String = w.equipment.CODES[game.chapter]
-	caption.text = ("西路   /   封条前两位  " + secret.left(2)) if index == 0 else ("东路   /   封条末位  " + secret.right(1))
+	var base: String = ("西路  /  封条前两位  " + secret.left(2)) if index == 0 else ("东路  /  封条末位  " + secret.right(1))
+	# 1.32 P2：保留可识别的破绽 —— 监控里的人数比在岗人数多，且由本局种子决定。
+	var live: int = 1
+	if game.net != null and bool(game.net.get("active")):
+		live = maxi(1, game.member_ids.size())
+	var extra: int = int(game.shift.case.get("glitch", 1))
+	caption.text = base + "  ·  画面多 %d 人" % extra
 	lens.global_position = unit.pos + unit.node.basis.z * 0.22 + Vector3.UP * 1.45
 	lens.look_at(lens.global_position + unit.node.basis.z * 5.0 - Vector3.UP * 1.9)
 	feed_time = 0

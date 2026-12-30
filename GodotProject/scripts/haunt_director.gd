@@ -15,9 +15,71 @@ var world
 var host_seq := 0
 var seen_eids: Dictionary = {}
 
+# 1.32 P2：种子化事件池 + 间隔与互斥规则，保留可识别破绽，且不挡唯一出口。
+const MIN_GAP := 18.0
+const EXIT_KEEP := 5.0
+const COOLDOWN := {"blackout": 46.0, "double": 60.0, "shadow": 26.0, "echo": 22.0}
+var pool: Array = []
+var pool_i := 0
+var glitch := 1
+var cooldowns: Dictionary = {}
+var event_log: Array = []
+var last_event := ""
+var last_at := 0
+
+func set_pool(p: Array, g: int) -> void:
+	pool = p.duplicate()
+	pool_i = 0
+	glitch = maxi(1, int(g))
+	cooldowns.clear()
+	event_log.clear()
+	last_event = ""
+	last_at = 0
+	deck.clear()
+
 func dispose() -> void:
 	if is_instance_valid(double): double.queue_free()
 	if dark_time > 0: light(1.0)
+	pool.clear()
+	cooldowns.clear()
+
+func _near_exit(p: Vector3, shift) -> bool:
+	var w = shift.get("world")
+	if w == null: return false
+	var doors = w.get("doors")
+	if not (doors is Dictionary): return false
+	for d in doors.values():
+		if bool(d.get("clear", false)) and Vector2(p.x - d.pos.x, p.z - d.pos.z).length() < EXIT_KEEP:
+			return true
+	return false
+
+func _allowed(event: String, shift) -> bool:
+	var now: int = Time.get_ticks_msec()
+	if event == last_event: return false
+	if int(cooldowns.get(event, 0)) > now: return false
+	# 停电 / 替身 / 追逐 / 12 秒合闸窗口互斥，避免叠加成不可辨识或打断规则。
+	var dl = shift.get("breaker_deadline")
+	var deadline: int = int(dl) if dl != null else 0
+	var hunter = shift.get("hunter")
+	var chasing: bool = hunter != null and str(hunter.get("state")) != "sleep"
+	if event == "blackout" and (dark_time > 0 or deadline > 0): return false
+	if event == "double" and is_instance_valid(double): return false
+	if event in ["blackout", "double"] and chasing: return false
+	return true
+
+func _next_event() -> String:
+	# 未收到房主种子（测试桩 / 开局前的极短窗口）时回退到默认池，行为保持可用。
+	if pool.is_empty(): pool = ["echo", "shadow", "blackout", "double"]
+	var e: String = str(pool[pool_i])
+	pool_i = (pool_i + 1) % pool.size()
+	return e
+
+func _event_ready(shift) -> bool:
+	# 调度层检查间隔与互斥；不合规则只等待并短重试，不跳过事件（池顺序仍由种子决定）。
+	var now: int = Time.get_ticks_msec()
+	if last_at > 0 and now - last_at < int(MIN_GAP * 1000.0): return false
+	if pool.is_empty(): return false
+	return _allowed(str(pool[pool_i]), shift)
 
 func light(level: float) -> void:
 	for lamp in world.room_lamps: world._power(lamp,level)
@@ -43,15 +105,18 @@ func choose(shift) -> Array:
 		for dist in [6.5,4.5,2.5]:
 			var spot: Vector3 = p + Vector3.FORWARD.rotated(Vector3.UP,yaw+a) * dist
 			spot.y = 0
-			if clear_floor(p,spot):
+			if clear_floor(p,spot) and not _near_exit(spot, shift):
 				at = spot
 				break
 		if at != p: break
 	if at == p: return []
-	if deck.is_empty():
-		deck = ["echo","shadow","blackout","double"]
-		deck.shuffle()
-	var event: String = deck.pop_back()
+	# 1.32 P2：随机事件落点离唯一出口至少 EXIT_KEEP，不挡通关门。
+	if _near_exit(at, shift): return []
+	var event: String = _next_event()
+	cooldowns[event] = Time.get_ticks_msec() + int(float(COOLDOWN.get(event, 30.0)) * 1000.0)
+	last_event = event
+	last_at = Time.get_ticks_msec()
+	event_log.append(event)
 	var skin: String = shift.game.player.char_id
 	if not shift.game.remote_actors.is_empty():
 		skin = shift.game.remote_actors.values().pick_random().char_id
@@ -136,7 +201,12 @@ func tick(delta: float,shift) -> void:
 	timer -= delta
 	if timer > 0: return
 	timer = randf_range(31.0,53.0) / (1.55 if shift.intensity == 2 else 1.0)
+	if not _event_ready(shift):
+		timer = minf(timer, 6.0)
+		return
 	var data := choose(shift)
-	if data.is_empty(): return
+	if data.is_empty():
+		timer = minf(timer, 6.0)
+		return
 	if shift.online(): shift.game.net.send_event("shift_haunt",JSON.stringify(data))
 	play(data,shift)

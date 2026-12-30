@@ -1,6 +1,7 @@
 extends RefCounted
 
 const U = preload("res://scripts/night_ui.gd")
+const NightCase = preload("res://scripts/night_case.gd")
 const Archive = [
 	["第三次挂号","密封的底联写着三次挂号时间，最后一次是明天凌晨。病人照片里，你正背对挂号处，伸手摸向这只柜子。"],
 	["空床交接单","东床送洗，西床封存。值班栏里有两种笔迹，两个人都签了你的名字。背面的印章还沾着血。"]
@@ -27,6 +28,9 @@ var hunter
 var director
 var intensity := 1
 var pending := {}
+# 1.32 P2：本局谜案种子（房主抽取，快照/存档下发，各端确定性派生答案与线索）。
+var case_seed := 0
+var case: Dictionary = {}
 
 func setup(host) -> void:
 	game = host
@@ -60,7 +64,25 @@ func begin(w) -> void:
 	shield = 0
 	finished = false
 	status.clear()
+	case_seed = 0
+	case = {}
+	if authority(): set_case(NightCase.new_seed())
 	world.equipment.refresh(world.flags)
+
+# 1.32 P2：由种子确定性派生答案、线索与事件池；房主开局抽取，客端从 shift_state 应用。
+func set_case(seed: int) -> void:
+	if seed <= 0: return
+	case_seed = seed
+	case = NightCase.make(seed, game.chapter)
+	if world != null and world.equipment != null and world.equipment.has_method("set_code"):
+		world.equipment.set_code(str(case.code))
+	if world != null and world.has_method("apply_case"):
+		world.apply_case(case)
+	if director != null and director.has_method("set_pool"):
+		director.set_pool(case.pool, case.glitch)
+
+func case_code() -> String:
+	return str(case.get("code", ""))
 
 func complete() -> void:
 	cleared = true
@@ -272,6 +294,7 @@ func snapshot() -> Dictionary:
 		"deadline":breaker_deadline,"bteam":breaker_team,
 		"power":world.flags.has("circuit"),"file":world.flags.has("secret_file"),"open":world.flags.has("archive_open"),
 		"status":status.duplicate(),"shield":shield,"finished":finished,"intensity":intensity,
+		"case":case_seed,
 		"hunt":"" if hunter == null else hunter.state,
 		"haunt":director != null and director.double != null}
 
@@ -287,6 +310,9 @@ func apply(data: Dictionary) -> void:
 	if world == null or int(data.get("ch",-1)) != game.chapter: return
 	if int(data.get("seq", -1)) < game.last_state_seq: return
 	game.last_state_seq = maxi(game.last_state_seq, int(data.get("seq", -1)))
+	# 1.32 P2：答案必须随房主快照下发，重连/迟到加入/续玩后保持不变。
+	var cs: int = int(data.get("case", 0))
+	if cs > 0 and cs != case_seed: set_case(cs)
 	first = data.first
 	operator = int(data.operator)
 	remaining = float(data.time)

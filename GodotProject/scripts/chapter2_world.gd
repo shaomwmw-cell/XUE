@@ -1143,6 +1143,30 @@ func _build_items(room: Node3D) -> void:
 		"一枚薄薄的铜牌，本该写姓名和床号，却只刻了一个「307」。\n背面有个用指甲划出来的字：「回」。\n\n冷柜第三格是空的，柜门从里面虚掩着，内壁结的霜上有一只手印。\n\n【旧物档案 11/24：无名脚趾牌】", "doc", true,
 		"冷柜第三格的门，自己合上了。", true)
 
+# 1.32 P2：房主种子下发的两条动态交叉线索（床号复核单 / 交班时间表）。
+# 放在旧楼值班室与配液间已有桌面旁，不参与 chapter_goal 主线链。
+func apply_case(case: Dictionary) -> void:
+	var prev: Dictionary = {}
+	for it in interactables:
+		var cid: String = str(it.get("id", ""))
+		if cid.begins_with("case_"):
+			prev[cid] = bool(it.get("taken", false))
+			var old: Node3D = it.get("node", null)
+			if old != null: old.queue_free()
+	var keep: Array = []
+	for it in interactables:
+		if not str(it.get("id", "")).begins_with("case_"): keep.append(it)
+	interactables = keep
+	var clues: Array = case.get("clues", [])
+	var spots: Array = [Vector3(-1.65, 0.86, 28.4), Vector3(-17.6, 0.92, 28.15)]
+	for i in range(mini(2, clues.size())):
+		var c: Dictionary = clues[i]
+		_item(self, str(c.id), spots[i], "paper", 0.12, str(c.hint), str(c.title), str(c.text), "doc")
+		var it: Dictionary = interactables[interactables.size() - 1]
+		var taken: bool = bool(prev.get(str(c.id), false))
+		it["taken"] = taken
+		it["node"].visible = not taken
+
 # ============================== 交互判定 ==============================
 
 func _scan_furniture(n: Node, path: String) -> void:

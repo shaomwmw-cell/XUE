@@ -1704,6 +1704,39 @@ func _build_items(room: Node3D) -> void:
 		}
 		interactables.append(entry)
 
+# 1.32 P2：房主种子下发的两条动态交叉线索（挂号底联 / 药袋编号）。
+# 不参与 chapter_goal 主线链，也不改 UNLOCK、calls、gate 与既有坐标。
+func apply_case(case: Dictionary) -> void:
+	var prev: Dictionary = {}
+	for it in interactables:
+		var cid: String = str(it.get("id", ""))
+		if cid.begins_with("case_"):
+			prev[cid] = bool(it.get("taken", false))
+			var old: Node3D = it.get("node", null)
+			if old != null: old.queue_free()
+	var keep: Array = []
+	for it in interactables:
+		if not str(it.get("id", "")).begins_with("case_"): keep.append(it)
+	interactables = keep
+	var clues: Array = case.get("clues", [])
+	var spots: Array = [Vector3(-21.65, H_COUNTER + 0.02, -22.035),
+		Vector3(_wx(4.35), H_DESK + 0.02, _wz(10.8))]
+	for i in range(mini(2, clues.size())):
+		var c: Dictionary = clues[i]
+		var holder := Node3D.new()
+		holder.position = spots[i]
+		var chart := B.m("case_page", Color(1, 1, 1), 0.95, 0.04, G.paper_tex())
+		B.box(holder, Vector3(0.27, 0.008, 0.34), Vector3.ZERO, chart)
+		add_child(holder)
+		var taken: bool = bool(prev.get(str(c.id), false))
+		holder.visible = not taken
+		interactables.append({
+			"id": str(c.id), "pos": holder.position, "title": str(c.title), "text": str(c.text),
+			"hint": str(c.hint), "kind": "doc", "requires": "", "once": false,
+			"scare_msg": "", "archive": false, "taken": taken, "node": holder,
+			"base_y": holder.position.y
+		})
+
 func _item_carrier(g: Node3D, id: String, mat: Material, scale: Vector3) -> void:
 	# 所有交互物均为真实载体，彻底去掉发光小方块与常驻提示点光
 	var chart := B.m("chart_page", Color(1, 1, 1), 0.96, 0.02, G.chart_tex())
