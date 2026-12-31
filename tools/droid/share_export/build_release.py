@@ -58,7 +58,7 @@ SCRIPT_FILES = [
     "anomaly_fx", "character_roster", "character_actor", "character_select",
     "static_rig", "head_look", "night_calls", "night_shift", "duty_stage",
     "haunt_director", "shift_console", "ward_equipment", "ward_hunter",
-    "night_case", "scare_pool", "menu_ambience", "update_checker",
+    "night_case", "scare_pool", "menu_ambience", "update_checker", "room_puzzles",
 ]
 
 

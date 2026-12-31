@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""1.34.1 全量回归：串行跑 21 个单进程 GDScript 测试并汇总。"""
+"""1.35 全量回归：串行跑 22 个单进程 GDScript 测试并汇总。"""
 import argparse
 import re
 import subprocess
@@ -33,6 +33,7 @@ TESTS = [
     ("scare_pool", "scare_pool_test.gd", []),
     ("menu_ambience", "menu_ambience_test.gd", []),
     ("update_checker", "update_checker_test.gd", []),
+    ("room_puzzles", "room_puzzles_test.gd", []),
 ]
 
 
@@ -85,7 +86,7 @@ def main():
             p("   " + l)
     p(f"TOTAL {total_pass} PASS / {total_fail} FAIL")
     p("REGRESSION_RESULT " + ("PASS" if ok else "FAIL"))
-    (ENVPASS / "regression_1341.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (ENVPASS / "regression_135.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return 0 if ok else 1
 
 

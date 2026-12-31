@@ -42,6 +42,7 @@ var aim_point:=Vector3.ZERO
 var occluders:Array[AABB]=[]
 var scare_request:Dictionary={}
 var rounds:=preload("res://scripts/night_rounds.gd").new()
+var puzzles:=preload("res://scripts/room_puzzles.gd").new()
 var audio: AudioGen
 var cell_solids:Dictionary={}
 var solid_boxes: Array[AABB] = []
@@ -419,6 +420,7 @@ func _build(progress := Callable()) -> void:
 	calls.build(room, interactables, 0)
 	if progress.is_valid():await progress.call(74,"整理病历")
 	rounds.build(room,interactables)
+	_build_room_puzzles(room)
 	if progress.is_valid():await progress.call(78,"核对夜班记录")
 	shift.build(room,rounds)
 	access.build(room,rounds,doors)
@@ -1335,6 +1337,7 @@ func _refresh_gates() -> void:
 		var node = it.get("node", null)
 		if node != null and is_instance_valid(node):
 			node.visible = vis
+	_sync_puzzle_visuals()
 
 func _narrate(id: String) -> void:
 	if signal_narrate != null:
@@ -1827,6 +1830,7 @@ func _focus(pos:Vector3,look:Vector3,eye_height:float)->Dictionary:
 		for ref in targets:
 			if kind=="item":
 				if ref.taken or (ref.requires!="" and not flags.has(ref.requires)) or (ref.once and flags.has(ref.id)) or not _unlocked(ref):continue
+				if ref.has("puzzle_id") and ref.node!=null and not ref.node.visible:continue
 			elif kind=="door" and (ref.open or ref.get("opening",false)):continue
 			var offset:Vector3=ref.pos-eye
 			var horizontal:=Vector2(offset.x,offset.z)
@@ -1899,6 +1903,9 @@ func interact(player_pos:Vector3,look_dir:Vector3,eye_height:=1.66)->void:
 	var fd:=Vector3(look_dir.x,0,look_dir.z).normalized()
 	if best["type"] == "item":
 		var it = best["ref"]
+		if it.has("puzzle_id"):
+			_puzzle_act(it, player_pos, fd)
+			return
 		if it.kind == "unit": return
 		if it.kind == "call":
 			calls.press(it.call_index, flags)
@@ -1998,6 +2005,83 @@ func interact(player_pos:Vector3,look_dir:Vector3,eye_height:=1.66)->void:
 			signal_scare.call("门后没有人。可你听见身后有人在呼吸。")
 		if d["clear"] and signal_clear != null:
 			signal_clear.call()
+
+# 1.35 逐房间交互谜题：线索牌与选项牌摆在各房间空位，进度写 flags 随快照同步。
+func _build_room_puzzles(room: Node3D) -> void:
+	var clue_mat := B.m("rp_clue", Color("e3d3b0"), 0.92, 0.02, G.paper_tex())
+	var opt_mat := B.m("rp_opt", Color("c9b48c"), 0.86, 0.08, G.chart_tex())
+	for spec in puzzles.for_chapter(1):
+		var pid: String = str(spec["id"])
+		var cl: Dictionary = spec["clue"]
+		var cp := Vector3(_wx(float(spec["c"]) + float(cl["dc"])), float(cl["y"]), _wz(float(spec["r"]) + float(cl["dr"])))
+		var clue_node := Node3D.new()
+		clue_node.position = cp
+		B.box(clue_node, Vector3(0.18, 0.035, 0.22), Vector3.ZERO, clue_mat)
+		room.add_child(clue_node)
+		interactables.append({
+			"id": pid + "_clue", "pos": cp, "title": str(spec["clue_title"]), "text": str(spec["clue_text"]),
+			"hint": str(spec["clue_hint"]), "kind": "puzzle", "requires": "", "once": false,
+			"scare_msg": "", "archive": false, "taken": false, "node": clue_node, "base_y": cp.y,
+			"puzzle_id": pid, "choice": "clue"
+		})
+		for opt in spec["options"]:
+			var op := Vector3(_wx(float(spec["c"]) + float(opt["dc"])), float(opt["y"]), _wz(float(spec["r"]) + float(opt["dr"])))
+			var tile := Node3D.new()
+			tile.position = op
+			B.box(tile, Vector3(0.16, 0.06, 0.20), Vector3.ZERO, opt_mat)
+			room.add_child(tile)
+			interactables.append({
+				"id": pid + "_" + str(opt["id"]), "pos": op, "title": str(spec["prop"]), "text": "",
+				"hint": str(spec["hint"]) + " · " + str(opt["label"]), "kind": "puzzle",
+				"requires": "", "once": false, "scare_msg": "", "archive": false,
+				"taken": false, "node": tile, "base_y": op.y,
+				"puzzle_id": pid, "choice": str(opt["id"])
+			})
+
+func _sync_puzzle_visuals() -> void:
+	for it in interactables:
+		var pid: String = str(it.get("puzzle_id", ""))
+		if pid == "": continue
+		var choice: String = str(it.get("choice", ""))
+		var node: Node3D = it.get("node", null)
+		if node == null: continue
+		var show := true
+		if choice == "clue":
+			show = not puzzles.has_clue(flags, pid)
+		elif puzzles.is_solved(flags, pid):
+			show = false
+		else:
+			var d: Dictionary = puzzles.def(pid)
+			var step: int = puzzles.step_of(flags, pid)
+			var idx: int = -1
+			for i in range(int(d["solution"].size())):
+				if str(d["solution"][i]) == choice: idx = i; break
+			show = idx < 0 or idx >= step
+		node.visible = show
+
+func _puzzle_act(it: Dictionary, player_pos: Vector3, fd: Vector3) -> void:
+	var pid: String = str(it["puzzle_id"])
+	var res: Dictionary = puzzles.act(pid, str(it["choice"]), flags, journal)
+	archives += int(res.get("archives_delta", 0))
+	_sync_puzzle_visuals()
+	var sound: String = str(res.get("sound", "paper"))
+	audio.at(sound, it["pos"], 0.84 if sound == "lock" else 0.80, 550 if sound == "lock" else 0)
+	if res["status"] == "clue" or res["status"] == "solved":
+		if signal_doc != null: signal_doc.call(str(res["title"]), str(res["text"]))
+	if res["status"] == "solved":
+		_after_progress(pid)
+	var scare: String = str(res.get("scare", ""))
+	if scare != "":
+		var p: Vector3 = it["pos"]
+		p.y = 0
+		for offset in [0.0, 1.1, -1.1, 2.2, -2.2, PI]:
+			var candidate := player_pos + fd.rotated(Vector3.UP, offset) * 1.52
+			candidate.y = 0
+			if not is_blocked(candidate.x, candidate.z) and not is_blocked(candidate.x-0.26,candidate.z) and not is_blocked(candidate.x+0.26,candidate.z) and not is_blocked(candidate.x,candidate.z-0.26) and not is_blocked(candidate.x,candidate.z+0.26):
+				p = candidate
+				break
+		scare_request = {"delay": 0.32, "pos": p, "msg": scare}
+	if signal_prompt != null: signal_prompt.call(str(res["hint"]))
 
 # 药房组合谜题：按配药单药名顺序（茯苓→柴胡→甘草→半夏）拉屉，
 # 对应编号 12→03→19→07；顺序不对或重复拉同一只，四只全部推回重来。
@@ -2131,6 +2215,7 @@ func import_state(d:Dictionary)->void:
 	if scare_entity!=null:scare_entity.visible=false
 	scare_request={}
 	scare_timer=0.0
+	_sync_puzzle_visuals()
 	_refresh_gates()
 
 func reset_game() -> void:
@@ -2175,6 +2260,7 @@ func reset_game() -> void:
 		anomalies.reset()
 	if _guide != null:
 		_guide.visible = false
+	_sync_puzzle_visuals()
 	_refresh_gates()
 
 func _process(delta: float) -> void:

@@ -85,8 +85,18 @@ def main():
         "Content-Type": "application/vnd.android.package-archive",
         "Content-Length": str(len(data)),
     })
-    with urllib.request.urlopen(req, timeout=900) as r:
-        out = json.load(r)
+    import time
+    for attempt in range(5):
+        try:
+            with urllib.request.urlopen(req, timeout=900) as r:
+                out = json.load(r)
+            break
+        except (urllib.error.URLError, urllib.error.HTTPError) as exc:
+            code = getattr(exc, "code", 0)
+            if attempt == 4 or (code not in (0, 502, 503, 429)):
+                raise
+            print("asset upload retry", attempt + 1, "after", exc, flush=True)
+            time.sleep(3)
     print("ASSET", out["name"], out["size"], out["browser_download_url"])
     return 0
 
