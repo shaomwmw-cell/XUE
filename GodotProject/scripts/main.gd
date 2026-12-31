@@ -6,6 +6,7 @@ const PlayerController = preload("res://scripts/player.gd")
 const AudioGen = preload("res://scripts/audio_gen.gd")
 const VS = preload("res://scripts/visual_settings.gd")
 const MenuAmbience = preload("res://scripts/menu_ambience.gd")
+const UpdateChecker = preload("res://scripts/update_checker.gd")
 
 const Deck=preload("res://scripts/touch_deck.gd")
 const LoadingScreen=preload("res://scripts/loading_screen.gd")
@@ -104,6 +105,11 @@ var phone_scroll: ScrollContainer
 var menu_ambience: MenuAmbience
 var phone_static_check: Button
 var menu_static_check: CheckButton
+# 1.34.1：旧版本启动时的更新公告（双源检测，仅在主菜单弹一次）。
+var update_panel: Control
+var update_caption: Label
+var update_notes: Label
+var update_checker: UpdateChecker
 
 
 var audio: AudioGen
@@ -198,6 +204,7 @@ func _ready() -> void:
 	_layout()
 	get_viewport().size_changed.connect(_layout)
 	_refresh_continue()
+	_start_update_check()
 	if phone:
 		get_tree().quit_on_go_back=false
 
@@ -374,12 +381,52 @@ func _build_menu() -> void:
 	menu.move_child(menu_ambience, menu_bg.get_index() + 1)
 	menu_ambience.hidden_event_triggered.connect(_on_menu_hidden_event)
 	menu_ambience.press_feedback.connect(Callable(audio, "switch_click"))
+	_build_update_panel()
 
 ## 首页长时间停留的隐藏事件：只补音效与震动，视觉由氛围层自己绘制。
 func _on_menu_hidden_event(_text: String) -> void:
 	audio.scare_cue("sc_whisper1", 0.75)
 	audio.scare_cue("sc_stinger1", 0.55)
 	VS.haptic(45)
+
+## 1.34.1：更新公告面板沿用统一 dialog 样式，不改动任何主菜单按钮坐标。
+func _build_update_panel() -> void:
+	update_panel = _overlay(menu, "Update")
+	update_panel.visibility_changed.connect(_menu_focus)
+	var box := _dialog(update_panel, "发现新版本", "版本公告", 720, 520)
+	update_caption = U.label(box, "", 40, 110, 640, 40, 19, U.TEAL)
+	update_notes = U.label(box, "", 40, 158, 640, 266, 18, U.PAPER)
+	update_notes.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	update_notes.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+	U.label(box, "更新后无需卸载旧版本，覆盖安装即可保留自动存档。", 40, 420, 640, 26, 14, U.MUTED)
+	U.button(box, "稍后", 40, 450, 220, 52, false, 20).pressed.connect(update_panel.hide)
+	U.button(box, "前往更新", 460, 450, 220, 52, true, 20).pressed.connect(_on_update_open)
+
+func _start_update_check() -> void:
+	if update_checker != null: return
+	var local_ver := str(ProjectSettings.get_setting("application/config/version", "1.34"))
+	update_checker = UpdateChecker.new()
+	update_checker.name = "UpdateChecker"
+	add_child(update_checker)
+	update_checker.update_found.connect(_on_update_found)
+	update_checker.start(local_ver)
+
+func _on_update_found(version: String, notes: String, url: String) -> void:
+	if update_panel == null or not menu.visible or in_game: return
+	update_caption.text = "当前版本 %s   →   新版本 %s" % [
+		str(ProjectSettings.get_setting("application/config/version", "1.34")), version]
+	var text := notes.strip_edges()
+	if text.length() > 420:
+		text = text.substr(0, 420) + "…（完整说明见下载页）"
+	update_notes.text = text
+	update_panel.set_meta("update_url", url)
+	update_panel.show()
+	_menu_focus()
+
+func _on_update_open() -> void:
+	if update_panel == null: return
+	var url := str(update_panel.get_meta("update_url", UpdateChecker.PGYER_PAGE))
+	OS.shell_open(url)
 
 func _build_desktop_settings() -> void:
 	var box:=_dialog(settings_panel,"游戏设置","夜班配置",610,690)
@@ -979,7 +1026,7 @@ func _dialog(parent:Control,title:String,tag:String,w:int,h:int)->Panel:
 func _menu_focus()->void:
 	# 遮罩下的菜单不接收键盘焦点。
 	if not menu.visible or multiplayer_panel==null:return
-	var blocked:=chapter_panel.visible or settings_panel.visible or multiplayer_panel.visible or (lobby_panel!=null and lobby_panel.visible) or (character_panel!=null and character_panel.visible)
+	var blocked:=chapter_panel.visible or settings_panel.visible or multiplayer_panel.visible or (lobby_panel!=null and lobby_panel.visible) or (character_panel!=null and character_panel.visible) or (update_panel!=null and update_panel.visible)
 	solo_stage.visible = not blocked
 	for item in [start_button,menu_frame.get_node("Chapters"),menu_frame.get_node("Config"),menu_frame.get_node("Multi"),menu_frame.get_node("Character"),menu_frame.get_node("Intensity")]:
 		item.focus_mode=Control.FOCUS_NONE if blocked else Control.FOCUS_ALL
